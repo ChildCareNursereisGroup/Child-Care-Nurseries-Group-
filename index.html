@@ -2433,7 +2433,7 @@ let ANTHROPIC_KEY = localStorage.getItem('anthropic_key') || '';
 // Bump this string on every future edit to index.html — checkForUpdate() compares it
 // against the live deployed file so an open tab can prompt for a refresh instead of
 // silently running stale code (open tabs on shared/manager devices never reload on their own).
-const APP_VERSION='2026-11-20-6';
+const APP_VERSION='2026-12-01-1';
 const SUPA_URL = 'https://gsosfpjknvoqltzusmsu.supabase.co';
 const SUPA_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imdzb3NmcGprbnZvcWx0enVzbXN1Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzE5MDA4MTQsImV4cCI6MjA4NzQ3NjgxNH0.d2h2mi7rxzgC4vYgPKiFdh5OCVJk_mHlQ1SVaiTVauM';
 const sb = supabase.createClient(SUPA_URL, SUPA_KEY, {auth:{persistSession:false, autoRefreshToken:true, detectSessionInUrl:false}});
@@ -2798,6 +2798,8 @@ const chCol=id=>COLS[(id||0)%COLS.length];
 function calcAge(dob){if(!dob)return'';const m=Math.floor((Date.now()-new Date(dob))/(1000*60*60*24*30.44));return m<24?m+' '+(lang==='ar'?'شهر':'mo'):Math.floor(m/12)+' '+(lang==='ar'?'سنة':'yr');}
 function showLoad(msg){el('loading').style.display='flex';el('lmsg').textContent=msg||'جاري التحميل...';}
 function hideLoad(){el('loading').style.display='none';}
+// give up waiting for the server after a while instead of spinning forever
+function _withTimeout(p, ms){ return Promise.race([p, new Promise((_,rej)=>setTimeout(()=>rej(new Error('timeout')),ms))]); }
 function setSyncing(yes){const s=el('sind');if(s)s.textContent=yes?'🔄 جاري الحفظ...':'☁️ محفوظ';}
 function showAlert(id,msg,err){const e=el(id);if(e){e.innerHTML=`<div class="alert ${err?'aerr':'aok'}">${msg}</div>`;setTimeout(()=>e.innerHTML='',4000);}}
 // ── Password cache (loaded from Supabase on startup) ──
@@ -2832,11 +2834,13 @@ async function setPW(bid,role,pw){
 // ═══════════════════════════════════════════════
 //  SUPABASE DATA LAYER
 // ═══════════════════════════════════════════════
-async function loadFromSupa(bid) {
+async function loadFromSupa(bid, opts) {
   bid=bid||curBid;
+  const _quiet=!!(opts&&opts.quiet);   // background refresh: no full-screen spinner
+  _rt.lastStart=Date.now();
   _busAllBranchCache = null;
   window._salaryHistoryLoaded = false; // refresh salary history on branch switch
-  showLoad(lang==='ar'?'جاري التحميل...':'Loading...');
+  if(!_quiet) showLoad(lang==='ar'?'جاري التحميل...':'Loading...');
   try {
     // ── Load critical data first (parallel) ──────────────────────────
     const [childrenRaw, expensesRaw, pausesRaw] = await Promise.all([
@@ -2932,7 +2936,8 @@ async function loadFromSupa(bid) {
     // Staff attendance loaded lazily when staff page is opened
     DB.staffAtt=DB.staffAtt||{};
 
-    hideLoad();
+    if(!_quiet) hideLoad();
+    _rt.lastEnd=Date.now();
 
     // Load medical & progress records
     await loadMedicalAndProgress(bid);
@@ -2958,7 +2963,8 @@ async function loadFromSupa(bid) {
 
     return true;
   } catch(err) {
-    hideLoad();
+    if(!_quiet) hideLoad();
+    _rt.lastEnd=Date.now();
     console.error('Supabase load error — message:', err?.message || err);
     console.error('Supabase load error — code:', err?.code);
     console.error('Supabase load error — details:', err?.details);
@@ -3092,6 +3098,35 @@ function renderGroupFinPage(){
 }
 
 // ── Realtime subscriptions ──────────────────────
+// ── Live updates, gently ──────────────────────────────────────────────────────
+// Every changed row used to make EVERY open device of the branch reload ALL the branch data
+// (marking one class = 20 full reloads per device). Now a burst of changes gives ONE quiet refresh:
+// 3 s after the last change (never later than 20 s after the first), at least 8 s apart, one at a
+// time, and a tab in the background waits until it is looked at again. Nothing else changes.
+const _rt={timer:null,first:0,lastEvt:0,running:false,dirty:false,lastStart:0,lastEnd:0,bid:null,count:0};
+const RT_QUIET_MS=3000, RT_MAX_WAIT_MS=20000, RT_MIN_GAP_MS=8000;
+function _rtChanged(bid){
+  const now=Date.now();
+  _rt.bid=bid; _rt.lastEvt=now; if(!_rt.first) _rt.first=now;
+  if(typeof document!=='undefined'&&document.hidden){ _rt.dirty=true; return; }
+  clearTimeout(_rt.timer);
+  const quiet=(now-_rt.first>=RT_MAX_WAIT_MS)?0:Math.min(RT_QUIET_MS,RT_MAX_WAIT_MS-(now-_rt.first));
+  const gap=Math.max(0,RT_MIN_GAP_MS-(now-_rt.lastEnd));
+  _rt.timer=setTimeout(_rtRun,Math.max(quiet,gap));
+}
+async function _rtRun(){
+  if(_rt.running||(typeof document!=='undefined'&&document.hidden)){ _rt.dirty=true; return; }
+  const bid=_rt.bid;
+  // logged out, or looking at another branch now: nothing to refresh
+  if(!bid||bid!==curBid||(typeof realtimeSubs!=='undefined'&&!realtimeSubs.length)){ _rt.first=0; _rt.dirty=false; return; }
+  // a full load that started after the last change already contains it (e.g. this device's own save)
+  if(_rt.lastStart>_rt.lastEvt){ _rt.first=0; _rt.dirty=false; return; }
+  _rt.running=true; _rt.first=0; _rt.dirty=false; _rt.count++;
+  try{ await loadFromSupa(bid,{quiet:true}); refreshCurrentPage(); }catch(e){ console.warn('live refresh:',e&&e.message); }
+  _rt.running=false;
+  if(_rt.dirty) _rtChanged(bid);
+}
+if(typeof document!=='undefined') document.addEventListener('visibilitychange',()=>{ if(!document.hidden&&_rt.dirty&&_rt.bid){ _rt.dirty=false; _rtChanged(_rt.bid); } });
 let realtimeSubs=[];
 function subscribeRealtime(bid){
   realtimeSubs.forEach(s=>sb.removeChannel(s));
@@ -3100,7 +3135,7 @@ function subscribeRealtime(bid){
   tables.forEach(t=>{
     const ch=sb.channel(`${t}_${bid}`)
       .on('postgres_changes',{event:'*',schema:'public',table:t,filter:`branch_id=eq.${bid}`},
-        ()=>{ loadFromSupa(bid).then(()=>refreshCurrentPage()); })
+        ()=>{ _rtChanged(bid); })
       .subscribe();
     realtimeSubs.push(ch);
   });
@@ -3501,7 +3536,7 @@ async function doLogin(){
   curBid=selBid;curRole=selRole;
   showLoad(t('connecting'));
   try{
-    const {error}=await sb.from('children').select('id').eq('branch_id',curBid).limit(1);
+    const {error}=await _withTimeout(sb.from('children').select('id').eq('branch_id',curBid).limit(1),15000);
     if(error)throw error;
     sbOK=true;
     el('cdot').style.background='#0e9f6e';
@@ -15873,7 +15908,7 @@ async function boot(){
   el('hl').src='data:image/png;base64,'+LOGO_B64;
   // Test Supabase connection
   try{
-    const {error}=await sb.from('children').select('id').limit(1);
+    const {error}=await _withTimeout(sb.from('children').select('id').limit(1),15000);
     if(!error){sbOK=true;el('cdot').style.background='#0e9f6e';el('ctxt').textContent='☁️ السيرفر جاهز';}
     else throw error;
   }catch(e){el('cdot').style.background='#e02424';el('ctxt').textContent='⚠️ تعذر الاتصال';}
