@@ -2433,7 +2433,7 @@ let ANTHROPIC_KEY = localStorage.getItem('anthropic_key') || '';
 // Bump this string on every future edit to index.html — checkForUpdate() compares it
 // against the live deployed file so an open tab can prompt for a refresh instead of
 // silently running stale code (open tabs on shared/manager devices never reload on their own).
-const APP_VERSION='2026-12-01-1';
+const APP_VERSION='2026-12-01-2';
 const SUPA_URL = 'https://gsosfpjknvoqltzusmsu.supabase.co';
 const SUPA_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imdzb3NmcGprbnZvcWx0enVzbXN1Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzE5MDA4MTQsImV4cCI6MjA4NzQ3NjgxNH0.d2h2mi7rxzgC4vYgPKiFdh5OCVJk_mHlQ1SVaiTVauM';
 const sb = supabase.createClient(SUPA_URL, SUPA_KEY, {auth:{persistSession:false, autoRefreshToken:true, detectSessionInUrl:false}});
@@ -3911,7 +3911,13 @@ function renderMonthlyPerformance(){
   if(!container) return;
   if(curRole!=='admin'){ container.innerHTML=''; container.style.display='none'; return; }
 
-  const allMonths = [...new Set((DB.receipts||[]).filter(r=>!r.isCancelled).map(r=>monthOf(r.date)).filter(Boolean))].sort();
+  // Rows = every month a receipt was PAID in. Fees paid in advance (receipt dated in November for
+  // December) are counted under the month they cover, so the current month must show as soon as it
+  // starts — before, its row waited for the first receipt dated inside it.
+  const _mpSet = new Set((DB.receipts||[]).filter(r=>!r.isCancelled).map(r=>monthOf(r.date)).filter(Boolean));
+  const _mpCur = monthOf(new Date());
+  if(!_mpSet.has(_mpCur) && (DB.receipts||[]).some(r=>!r.isCancelled && recCoversMonth(r,_mpCur))) _mpSet.add(_mpCur);
+  const allMonths = [..._mpSet].sort();
   if(!allMonths.length){ container.innerHTML=''; container.style.display='none'; return; }
 
   const years = [...new Set(allMonths.map(m=>m.split('-')[0]))].sort();
