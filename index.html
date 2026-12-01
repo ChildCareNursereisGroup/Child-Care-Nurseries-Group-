@@ -2433,7 +2433,7 @@ let ANTHROPIC_KEY = localStorage.getItem('anthropic_key') || '';
 // Bump this string on every future edit to index.html — checkForUpdate() compares it
 // against the live deployed file so an open tab can prompt for a refresh instead of
 // silently running stale code (open tabs on shared/manager devices never reload on their own).
-const APP_VERSION='2026-12-01-2';
+const APP_VERSION='2026-12-01-3';
 const SUPA_URL = 'https://gsosfpjknvoqltzusmsu.supabase.co';
 const SUPA_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imdzb3NmcGprbnZvcWx0enVzbXN1Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzE5MDA4MTQsImV4cCI6MjA4NzQ3NjgxNH0.d2h2mi7rxzgC4vYgPKiFdh5OCVJk_mHlQ1SVaiTVauM';
 const sb = supabase.createClient(SUPA_URL, SUPA_KEY, {auth:{persistSession:false, autoRefreshToken:true, detectSessionInUrl:false}});
@@ -3905,109 +3905,259 @@ function renderDashboard(){
   renderRecentByMonth();
 }
 
-// ── Monthly fee-collection performance (Admin only) — current branch ──
-function renderMonthlyPerformance(){
-  const container = el('monthly-perf-summary');
-  if(!container) return;
-  if(curRole!=='admin'){ container.innerHTML=''; container.style.display='none'; return; }
+// ═══════════════════════════════════════════════════════════════════
+//  MONTHLY PERFORMANCE (Admin only) — counted by the month the fees are FOR
+// ═══════════════════════════════════════════════════════════════════
+// The managers' monthly bonus is paid on the number of children who paid the full month, so:
+//  • a receipt counts in the month its PERIOD (from → to) is for, never by the day it was paid;
+//  • only the monthly dues count toward "full" (tuition + bus + extra days) — registration,
+//    uniform and tools are money of the month but do not make a child "paid";
+//  • a one-month period that straddles two calendar months (15th → 14th) counts ONCE, in the
+//    month holding most of its days; a period holding whole calendar months fills those months
+//    first (up to the child's dues) and the rest goes to the days before/after;
+//  • a period that is impossible (to before from, year 2926 …) is counted on the nearest sensible
+//    month and listed under "needs review" so the dates can be corrected;
+//  • a child who paid is counted even if the file says paused — paused / zero-fee children are
+//    "excluded" only when they did not pay.
+const _MPDAY=86400000;
+const _mpEsc=s=>String(s??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+function _mpD(s){
+  const m=/^(\d{4})-(\d{2})-(\d{2})/.exec(String(s||'')); if(!m) return null;
+  const y=+m[1], mo=+m[2], d=+m[3];
+  if(y<2000||y>2100||mo<1||mo>12||d<1||d>31) return null;
+  return Date.UTC(y,mo-1,d);
+}
+function _mpYM(ms){ const d=new Date(ms); return d.getUTCFullYear()+'-'+String(d.getUTCMonth()+1).padStart(2,'0'); }
+function _mpCurMon(){ const d=new Date(); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0'); }
+function mpDue(c){ return (Number(c.fee)||0)+((c.bus==='Yes'||c.bus==='نعم')?(Number(c.busFee)||0):0)+(Number(c.friFee)||0)+(Number(c.satFee)||0)+(Number(c.sunFee)||0); }
+function mpFeeItems(r){ return (Number(r.fee)||0)+(Number(r.bus)||0)+(Number(r.friFee)||0)+(Number(r.satFee)||0)+(Number(r.sunFee)||0); }
+function mpIsHourly(r){ return !r.childId && ((Number(r.hourFee)||0)>0 || /زائر بالساعة/.test(r.className||'') || /\u{1F550}/u.test(r.childName||'')); }
+function _mpCleanName(s){ return String(s||'').replace(/\u{1F550}|\u{1F476}/gu,'').replace(/\s+/g,' ').trim(); }
 
-  // Rows = every month a receipt was PAID in. Fees paid in advance (receipt dated in November for
-  // December) are counted under the month they cover, so the current month must show as soon as it
-  // starts — before, its row waited for the first receipt dated inside it.
-  const _mpSet = new Set((DB.receipts||[]).filter(r=>!r.isCancelled).map(r=>monthOf(r.date)).filter(Boolean));
-  const _mpCur = monthOf(new Date());
-  if(!_mpSet.has(_mpCur) && (DB.receipts||[]).some(r=>!r.isCancelled && recCoversMonth(r,_mpCur))) _mpSet.add(_mpCur);
-  const allMonths = [..._mpSet].sort();
-  if(!allMonths.length){ container.innerHTML=''; container.style.display='none'; return; }
-
-  const years = [...new Set(allMonths.map(m=>m.split('-')[0]))].sort();
-
-  const metricsFor = mon => {
-    // Total collected = ALL money received for this month, including receipts not linked
-    // to a specific child (guests/visitors, or unresolved names) — the money still counts.
-    const totalPaid = DB.receipts.filter(r=>!r.isCancelled && recCoversMonth(r,mon)).reduce((s,r)=>s+r.total,0);
-    const newRegs = DB.children.filter(c=>c.joinDate && monthOf(c.joinDate)===mon).length;
-    const stopped = DB.children.filter(c=>c.leaveDate && monthOf(c.leaveDate)===mon).length;
-
-    // 2025 receipts were entered under unreliable/generic child names, so they can't be
-    // reliably grouped by child. Per the owner's call: classify each 2025 receipt on its
-    // own instead — Full if it's 600 AED or more, Partial if less. "Unpaid" isn't
-    // computable this way (no trustworthy roster match), so it stays at 0 ("—").
-    if(mon.startsWith('2025-')){
-      let full=0, partial=0;
-      DB.receipts.filter(r=>!r.isCancelled && recCoversMonth(r,mon)).forEach(r=>{
-        if(r.total>=600) full++; else partial++;
-      });
-      return {full, partial, none:0, excluded:0, totalPaid, newRegs, stopped};
+// The calendar months a receipt's period touches: [{mon, days, whole}], plus fix = '' | 'order' | 'far'
+function mpPeriod(r){
+  const pay=_mpD(r.date); let f=_mpD(r.fromDate), t=_mpD(r.toDate); let fix='';
+  const wroteF=!!r.fromDate, wroteT=!!r.toDate;
+  if(pay!=null){
+    if(f!=null&&(f<pay-100*_MPDAY||f>pay+100*_MPDAY)) f=null;                       // "from" far from the payment day
+    if(t!=null&&(t<pay-100*_MPDAY||t>pay+(f!=null?400:100)*_MPDAY)) t=null;          // "to" impossible
+  }
+  if((wroteF&&f==null)||(wroteT&&t==null)) fix='far';
+  if(f!=null&&t!=null&&t<f){                                                         // "to" before "from"
+    fix='order';
+    if(pay!=null&&!(f>=pay&&f-pay<=10*_MPDAY)&&Math.abs(t-pay)<Math.abs(f-pay)) f=null; else t=null;
+  }
+  if(f==null&&t==null){ if(pay==null) return {parts:[],fix:'far'}; f=t=pay; }
+  else if(f==null) f=t; else if(t==null) t=f;
+  const parts=[]; let y=new Date(f).getUTCFullYear(), m=new Date(f).getUTCMonth();
+  for(let i=0;i<15;i++){
+    const ms=Date.UTC(y,m,1), me=Date.UTC(y,m+1,0);
+    if(ms>t) break;
+    const a=Math.max(f,ms), b=Math.min(t,me);
+    if(b>=a) parts.push({mon:_mpYM(ms),days:Math.round((b-a)/_MPDAY)+1,whole:a===ms&&b===me});
+    m++; if(m>11){ m=0; y++; }
+  }
+  return {parts,fix};
+}
+// Share of an amount for each month of the period. due = the child's monthly dues (0 = unknown).
+function mpSplit(parts,amount,due){
+  if(!parts.length||!(amount>0)) return [];
+  const whole=parts.filter(p=>p.whole);
+  if(!whole.length){ let best=parts[0]; parts.forEach(p=>{ if(p.days>best.days) best=p; }); return [{mon:best.mon,amt:amount}]; }
+  const edges=parts.filter(p=>!p.whole);
+  if(due>0&&amount>=due*whole.length-0.005){
+    const out=whole.map(p=>({mon:p.mon,amt:due})); const rest=amount-due*whole.length;
+    if(rest>0.005){
+      const ed=edges.reduce((s,p)=>s+p.days,0);
+      if(ed>0) edges.forEach(p=>out.push({mon:p.mon,amt:rest*p.days/ed}));
+      else out.forEach(o=>{ o.amt+=rest/out.length; });
     }
-
-    const enrolledCount = DB.children.filter(c=>{
-      if(c.joinDate && c.joinDate > mon+'-31') return false;
-      if(c.leaveDate && c.leaveDate < mon+'-01') return false;
-      return true;
-    }).length;
-
-    const active = DB.children.filter(c=>{
-      if(!c.fee || c.fee<=0) return false;
-      if(c.joinDate && c.joinDate > mon+'-31') return false;
-      if(c.leaveDate && c.leaveDate < mon+'-01') return false;
-      // Suspended (temporary pause/resume) — checks the CURRENT pause fields plus the
-      // full archived history (child_pauses), so old resolved pauses still count.
-      const isSuspendedNow = c.suspendDate && c.suspendDate<=mon+'-28' && (!c.resumeDate || c.resumeDate>mon+'-01');
-      const isSuspendedHistoric = (DB.childPauses||[]).some(p=>String(p.childId)===String(c.id) && p.suspendDate<=mon+'-28' && (!p.resumeDate || p.resumeDate>mon+'-01'));
-      if(isSuspendedNow || isSuspendedHistoric) return false;
-      return true;
+    return out;
+  }
+  if(!edges.length) return whole.map(p=>({mon:p.mon,amt:amount/whole.length}));
+  const all=parts.reduce((s,p)=>s+p.days,0);
+  return parts.map(p=>({mon:p.mon,amt:amount*p.days/all}));
+}
+// One pass over the receipts of the branch: who paid what, for which month.
+function mpIndex(){
+  const kidById=new Map((DB.children||[]).map(c=>[String(c.id),c]));
+  const byMon=new Map(); const payMons=new Set(); const fixAll=[];
+  const M=m=>{ let x=byMon.get(m); if(!x){ x={kid:new Map(),kidRecs:new Map(),rows:[],hourly:[],fix:[],orphan:[]}; byMon.set(m,x); } return x; };
+  (DB.receipts||[]).forEach(r=>{
+    if(r.isCancelled) return;
+    const pm=String(r.date||'').slice(0,7); if(_mpD(r.date)!=null) payMons.add(pm);
+    const P=mpPeriod(r); if(!P.parts.length) return;
+    const hasKid=r.childId!=null&&r.childId!=='';
+    const c=hasKid?(kidById.get(String(r.childId))||null):null;
+    const fa=mpFeeItems(r), tot=Number(r.total)||0;
+    const sp=mpSplit(P.parts,fa,c?mpDue(c):0);
+    let main;
+    if(sp.length){ let b=sp[0]; sp.forEach(s=>{ if(s.amt>b.amt+0.005) b=s; }); main=b.mon; }
+    else { const w=P.parts.find(p=>p.whole); if(w) main=w.mon; else { let b=P.parts[0]; P.parts.forEach(p=>{ if(p.days>b.days) b=p; }); main=b.mon; } }
+    sp.forEach(s=>{
+      const x=M(s.mon); x.rows.push({r,c,fee:s.amt,other:0,hour:0});
+      if(c){ const k=String(c.id); x.kid.set(k,(x.kid.get(k)||0)+s.amt); if(!x.kidRecs.has(k)) x.kidRecs.set(k,[]); x.kidRecs.get(k).push(r); }
     });
-    let full=0, partial=0, none=0;
-    active.forEach(c=>{
-      const paid = DB.receipts.filter(r=>!r.isCancelled && String(r.childId)===String(c.id) && recCoversMonth(r,mon)).reduce((s,r)=>s+r.total,0);
-      const exp = c.fee + Number((c.bus==='Yes'||c.bus==='نعم')?c.busFee||0:0) + (c.friFee||0)+(c.satFee||0)+(c.sunFee||0);
-      if(paid<=0) none++;
-      else if(paid>=exp) full++;
-      else partial++;
-    });
-    return {full, partial, none, excluded:Math.max(0,enrolledCount-active.length), totalPaid, newRegs, stopped};
-  };
-
-  const monthNamesAr=['يناير','فبراير','مارس','أبريل','مايو','يونيو','يوليو','أغسطس','سبتمبر','أكتوبر','نوفمبر','ديسمبر'];
-  const monthNamesEn=['January','February','March','April','May','June','July','August','September','October','November','December'];
-  const monthNames = lang==='ar'?monthNamesAr:monthNamesEn;
-
-  const dataByYearMon = {};
-  allMonths.forEach(mon=>{ dataByYearMon[mon]=metricsFor(mon); });
-
-  const cell = (val, color) => `<td style="padding:6px;border-bottom:1px solid #e5e7eb;text-align:center;font-weight:800;color:${val?color:'#cbd5e1'}">${val||'—'}</td>`;
-
-  const bodyRows = Array.from({length:12},(_,i)=>i+1).map(monNum=>{
-    const mm = String(monNum).padStart(2,'0');
-    if(!years.some(y=>dataByYearMon[`${y}-${mm}`])) return ''; // no year has data for this month at all
-    const yearCells = years.map(y=>{
-      const d = dataByYearMon[`${y}-${mm}`];
-      if(!d) return `<td colspan="7" style="padding:6px;border-bottom:1px solid #e5e7eb;text-align:center;color:#cbd5e1;border-right:2px solid #e5e7eb">—</td>`;
-      return `${cell(d.full,'#059669')}${cell(d.partial,'#d97706')}${cell(d.none,'#dc2626')}${cell(d.excluded,'#64748b')}${cell(d.newRegs,'#0369a1')}${cell(d.stopped,'#7c3aed')}<td style="padding:6px;border-bottom:1px solid #e5e7eb;text-align:center;font-weight:800;color:#1e3a8a;border-right:2px solid #e5e7eb">${fmtNum(Math.round(d.totalPaid))}</td>`;
+    const hr=(Number(r.hourFee)||0)+(Number(r.overtimeFee)||0), oth=tot-fa-hr;
+    const X=M(main);
+    if(Math.abs(oth)>0.005||hr>0.005) X.rows.push({r,c,fee:0,other:oth,hour:hr});
+    if(mpIsHourly(r)) X.hourly.push(r);
+    if(hasKid&&!c) X.orphan.push(r);
+    if(P.fix){ const it={r,c,why:P.fix,mon:main}; X.fix.push(it); fixAll.push(it); }
+  });
+  return {byMon,payMons,fixAll,kidById};
+}
+function mpPaused(c,mon){
+  const ok=d=>/^20[2-9]\d-\d\d-\d\d/.test(String(d||''));
+  const hit=(s,r)=>ok(s)&&s<=mon+'-28'&&(!r||r>mon+'-01');
+  return hit(c.suspendDate,c.resumeDate)||(DB.childPauses||[]).some(p=>String(p.childId)===String(c.id)&&hit(p.suspendDate,p.resumeDate));
+}
+// How many days of the month the child's file covers (join date → leave date)
+function _mpDaysIn(c,mon){
+  const y=+mon.slice(0,4), m=+mon.slice(5,7)-1;
+  let a=Date.UTC(y,m,1), b=Date.UTC(y,m+1,0);
+  const j=_mpD(c.joinDate), l=_mpD(c.leaveDate);
+  if(j!=null&&j>a) a=j;
+  if(l!=null&&l<b) b=l;
+  return b<a?0:Math.round((b-a)/_MPDAY)+1;
+}
+// Everything about one month. scope: 'all' = the whole branch, '1' / '2' = one villa of Al Saada.
+function mpMonth(idx,mon,scope){
+  const inScope=c=>scope==='all'||kidVilla(c)===scope;
+  const X=idx.byMon.get(mon)||{kid:new Map(),kidRecs:new Map(),rows:[],hourly:[],fix:[],orphan:[]};
+  const first=mon+'-01', last=mon+'-31';
+  const R={mon,scope,full:[],part:[],unpaid:[],excl:[],review:[],fees:0,other:0,hour:0,total:0,newRegs:0,stopped:0,hourly:{visits:0,kids:0,amount:0,list:[]}};
+  (DB.children||[]).forEach(c=>{
+    if(!inScope(c)) return;
+    const k=String(c.id);
+    const enrolled=!(c.joinDate&&c.joinDate>last)&&!(c.leaveDate&&c.leaveDate<first);
+    const paid=X.kid.get(k)||0, due=mpDue(c);
+    if(paid>0.005){
+      const row={c,due,paid,rem:Math.max(0,due-paid),recs:X.kidRecs.get(k)||[]};
+      const isPart=due>0&&paid<due-0.005;
+      // the file says the child was not here this month: a full payment still counts (and is
+      // flagged), a small leftover of an old long receipt does not make the child "paid part"
+      if(isPart){ if(enrolled) R.part.push(row); } else R.full.push(row);
+      if(!(due>0)) R.review.push({c,why:'zero'});
+      else if(!enrolled&&!isPart) R.review.push({c,why:'dates'});
+    } else if(enrolled){
+      if(!(Number(c.fee)>0)) R.excl.push({c,why:'zero'});
+      else if(mpPaused(c,mon)) R.excl.push({c,why:'pause'});
+      else if(_mpDaysIn(c,mon)<=5) R.excl.push({c,why:'edge'});   // joined in the last days / left in the first days
+      else R.unpaid.push({c,due,paid:0,rem:due,recs:[]});
+    }
+    if(c.joinDate&&String(c.joinDate).slice(0,7)===mon) R.newRegs++;
+    if(c.leaveDate&&String(c.leaveDate).slice(0,7)===mon) R.stopped++;
+  });
+  X.rows.forEach(w=>{ if(scope!=='all'&&!(w.c&&inScope(w.c))) return; R.fees+=w.fee; R.other+=w.other; R.hour+=w.hour; });
+  R.total=R.fees+R.other+R.hour;
+  X.fix.forEach(it=>{ if(scope==='all'||(it.c&&inScope(it.c))) R.review.push({r:it.r,c:it.c,why:it.why}); });
+  if(scope==='all'){
+    X.orphan.forEach(r=>R.review.push({r,why:'nofile'}));
+    const g=new Map();
+    X.hourly.forEach(r=>{ const nm=_mpCleanName(r.childName)||'—', k=nm.toLowerCase(); if(!g.has(k)) g.set(k,{name:nm,visits:0,amount:0}); const o=g.get(k); o.visits++; o.amount+=Number(r.total)||0; R.hourly.visits++; R.hourly.amount+=Number(r.total)||0; });
+    R.hourly.list=[...g.values()].sort((a,b)=>b.visits-a.visits||a.name.localeCompare(b.name));
+    R.hourly.kids=g.size;
+  }
+  return R;
+}
+// Months before 2026 are history: they keep exactly the numbers they always showed
+// (2025 = each receipt judged on its own, 600 AED or more is "full" — the owner's call).
+function _mpLegacy(mon,byKid){
+  const cov=(DB.receipts||[]).filter(r=>!r.isCancelled&&recCoversMonth(r,mon));
+  const totalPaid=cov.reduce((s,r)=>s+r.total,0);
+  const newRegs=DB.children.filter(c=>c.joinDate&&monthOf(c.joinDate)===mon).length;
+  const stopped=DB.children.filter(c=>c.leaveDate&&monthOf(c.leaveDate)===mon).length;
+  if(mon.startsWith('2025-')){
+    let full=0,partial=0;
+    cov.forEach(r=>{ if(r.total>=600) full++; else partial++; });
+    return {old:true,full,partial,none:0,excluded:0,totalPaid,newRegs,stopped};
+  }
+  const enrolledCount=DB.children.filter(c=>!(c.joinDate&&c.joinDate>mon+'-31')&&!(c.leaveDate&&c.leaveDate<mon+'-01')).length;
+  const active=DB.children.filter(c=>{
+    if(!c.fee||c.fee<=0) return false;
+    if(c.joinDate&&c.joinDate>mon+'-31') return false;
+    if(c.leaveDate&&c.leaveDate<mon+'-01') return false;
+    const now=c.suspendDate&&c.suspendDate<=mon+'-28'&&(!c.resumeDate||c.resumeDate>mon+'-01');
+    const hist=(DB.childPauses||[]).some(p=>String(p.childId)===String(c.id)&&p.suspendDate<=mon+'-28'&&(!p.resumeDate||p.resumeDate>mon+'-01'));
+    return !(now||hist);
+  });
+  let full=0,partial=0,none=0;
+  active.forEach(c=>{
+    const paid=(byKid.get(String(c.id))||[]).filter(r=>recCoversMonth(r,mon)).reduce((s,r)=>s+r.total,0);
+    const exp=c.fee+Number((c.bus==='Yes'||c.bus==='نعم')?c.busFee||0:0)+(c.friFee||0)+(c.satFee||0)+(c.sunFee||0);
+    if(paid<=0) none++; else if(paid>=exp) full++; else partial++;
+  });
+  return {old:true,full,partial,none,excluded:Math.max(0,enrolledCount-active.length),totalPaid,newRegs,stopped};
+}
+function _mpScopeName(scope){
+  const b=CB(); const bn=b?tBN(b):'';
+  if(scope==='all') return bn+(villasOn()?(lang==='ar'?' — الفرع كله (الفيلتين)':' — whole branch (both villas)'):'');
+  const V=VILLAS[scope]; return bn+' — '+(lang==='ar'?V.ar:V.en)+' · '+V.short;
+}
+function _mpMonName(mon){
+  const ar=['يناير','فبراير','مارس','أبريل','مايو','يونيو','يوليو','أغسطس','سبتمبر','أكتوبر','نوفمبر','ديسمبر'];
+  const en=['January','February','March','April','May','June','July','August','September','October','November','December'];
+  const i=Number(mon.slice(5,7))-1; return (lang==='ar'?ar:en)[i]+' '+mon.slice(0,4);
+}
+function _mpTable(idx,allMonths,scope){
+  const ar=lang==='ar', isV=scope!=='all';
+  const months=isV?allMonths.filter(m=>m>='2026-01'):allMonths;
+  if(!months.length) return '';
+  const years=[...new Set(months.map(m=>m.slice(0,4)))].sort().reverse();   // newest year next to the month names
+  const isOld=y=>y<'2026';
+  const ncolOf=y=>isOld(y)?7:(isV?8:9);
+  let byKid=null;
+  if(months.some(m=>m<'2026-01')){ byKid=new Map(); (DB.receipts||[]).forEach(r=>{ if(r.isCancelled||r.childId==null) return; const k=String(r.childId); if(!byKid.has(k)) byKid.set(k,[]); byKid.get(k).push(r); }); }
+  const data={}; months.forEach(m=>{ data[m]=(m<'2026-01')?_mpLegacy(m,byKid):mpMonth(idx,m,scope); });
+  const bd='border-bottom:1px solid #e5e7eb;';
+  const sep='border-right:2px solid #e5e7eb;';
+  const cell=(val,color,click,extra)=>`<td ${click} style="padding:6px;${bd}text-align:center;font-weight:800;color:${val?color:'#cbd5e1'};${click?'cursor:pointer;':''}">${val||'—'}${extra||''}</td>`;
+  const money=(val,click,last)=>`<td ${click} style="padding:6px;${bd}text-align:center;font-weight:800;color:#1e3a8a;${click?'cursor:pointer;':''}${last?sep:''}">${val?fmtNum(Math.round(val)):'—'}</td>`;
+  const mNamesAr=['يناير','فبراير','مارس','أبريل','مايو','يونيو','يوليو','أغسطس','سبتمبر','أكتوبر','نوفمبر','ديسمبر'];
+  const mNamesEn=['January','February','March','April','May','June','July','August','September','October','November','December'];
+  const bodyRows=Array.from({length:12},(_,i)=>i+1).map(n=>{
+    const mm=String(n).padStart(2,'0');
+    if(!years.some(y=>data[y+'-'+mm])) return '';
+    const cells=years.map(y=>{
+      const mon=y+'-'+mm, d=data[mon];
+      if(!d) return `<td colspan="${ncolOf(y)}" style="padding:6px;${bd}text-align:center;color:#cbd5e1;${sep}">—</td>`;
+      if(d.old) return cell(d.full,'#059669','')+cell(d.partial,'#d97706','')+cell(d.none,'#dc2626','')+cell(d.excluded,'#64748b','')+cell(d.newRegs,'#0369a1','')+cell(d.stopped,'#7c3aed','')+money(d.totalPaid,'',true);
+      const ck=`onclick="mpOpenDetail('${mon}','${scope}')" title="${ar?'اضغطي لعرض الأسماء':'Click for the names'}"`;
+      return cell(d.full.length,'#059669',ck)+cell(d.part.length,'#d97706',ck)+cell(d.unpaid.length,'#dc2626',ck)+cell(d.excl.length,'#64748b',ck)
+        +cell(d.newRegs,'#0369a1',ck)+cell(d.stopped,'#7c3aed',ck)
+        +(isV?'':cell(d.hourly.kids,'#0e7490',ck,d.hourly.visits>d.hourly.kids?`<span style="font-weight:600;font-size:.66rem;color:#64748b"> (${d.hourly.visits})</span>`:''))
+        +money(d.fees,ck)+money(d.total,ck,true);
     }).join('');
-    return `<tr><td style="padding:6px 9px;border-bottom:1px solid #e5e7eb;font-weight:700;background:#f8fafc">${monthNames[monNum-1]}</td>${yearCells}</tr>`;
+    return `<tr><td style="padding:6px 9px;${bd}font-weight:700;background:#f8fafc;white-space:nowrap">${(ar?mNamesAr:mNamesEn)[n-1]}</td>${cells}</tr>`;
   }).join('');
-
-  const subHeaders = years.map(()=>`
-    <th style="padding:5px;text-align:center;border-bottom:1px solid #e5e7eb;color:#059669;font-size:.7rem">✅ ${lang==='ar'?'كامل':'Full'}</th>
-    <th style="padding:5px;text-align:center;border-bottom:1px solid #e5e7eb;color:#d97706;font-size:.7rem">⚠️ ${lang==='ar'?'جزء':'Part'}</th>
-    <th style="padding:5px;text-align:center;border-bottom:1px solid #e5e7eb;color:#dc2626;font-size:.7rem">❌ ${lang==='ar'?'لم يدفع':'Unpaid'}</th>
-    <th title="${lang==='ar'?'رسوم صفر أو موقّف مؤقتًا':'Zero fee or paused'}" style="padding:5px;text-align:center;border-bottom:1px solid #e5e7eb;color:#64748b;font-size:.7rem">⏸️ ${lang==='ar'?'مستبعد':'Excl.'}</th>
-    <th style="padding:5px;text-align:center;border-bottom:1px solid #e5e7eb;color:#0369a1;font-size:.7rem">🆕 ${lang==='ar'?'جديد':'New'}</th>
-    <th style="padding:5px;text-align:center;border-bottom:1px solid #e5e7eb;color:#7c3aed;font-size:.7rem">🚪 ${lang==='ar'?'توقف':'Stop'}</th>
-    <th style="padding:5px;text-align:center;border-bottom:1px solid #e5e7eb;font-size:.7rem;border-right:2px solid #e5e7eb">💰 ${lang==='ar'?'إجمالي':'Total'}</th>
-  `).join('');
-
-  const yearHeaders = years.map(y=>`<th colspan="7" style="padding:6px;text-align:center;border-bottom:1px solid #e5e7eb;background:#eef2ff;font-weight:900;color:#1e3a8a;border-right:2px solid #e5e7eb">${y}</th>`).join('');
-
-  container.innerHTML = `
-    <div style="background:#fff;border:1.5px solid #e2e8f0;border-radius:14px;padding:14px;overflow-x:auto">
-      <div style="font-weight:900;color:#1e3a8a;font-size:.9rem;margin-bottom:10px">📈 ${lang==='ar'?'تقرير الأداء الشهري — تحصيل الرسوم':'Monthly Performance — Fee Collection'}</div>
-      <table style="width:100%;border-collapse:collapse;font-size:.8rem;min-width:${260+years.length*345}px">
+  const th=(txt,color,tip,last)=>`<th ${tip?`title="${tip}"`:''} style="padding:5px;text-align:center;${bd}color:${color};font-size:.7rem;${last?sep:''}">${txt}</th>`;
+  const subHeaders=years.map(y=>
+    th('✅ '+(ar?'كامل':'Full'),'#059669',isOld(y)?'':(ar?'دفع رسوم الشهر كاملة (رسوم + باص + أيام إضافية)':'Paid the full monthly dues (tuition + bus + extra days)'))
+    +th('⚠️ '+(ar?'جزء':'Part'),'#d97706',isOld(y)?'':(ar?'دفع جزء من رسوم الشهر':'Paid part of the monthly dues'))
+    +th('❌ '+(ar?'لم يدفع':'Unpaid'),'#dc2626','')
+    +th('⏸️ '+(ar?'مستبعد':'Excl.'),'#64748b',isOld(y)?(ar?'رسوم صفر أو موقّف مؤقتًا':'Zero fee or paused'):(ar?'لم يدفع: رسومه صفر، أو موقوف مؤقتًا، أو التحق آخر أيام الشهر / خرج أول أيامه':'Did not pay: zero fee, paused, or joined in the last days / left in the first days'))
+    +th('🆕 '+(ar?'جديد':'New'),'#0369a1','')
+    +th('🚪 '+(ar?'توقف':'Stop'),'#7c3aed','')
+    +(isOld(y)
+      ? th('💰 '+(ar?'إجمالي':'Total'),'#1e3a8a','',true)
+      : (isV?'':th('🕐 '+(ar?'بالساعة':'Hourly'),'#0e7490',ar?'أطفال غير مسجلين حضروا بالساعة: عدد الأطفال (عدد الزيارات)':'Unregistered hourly children: children (visits)'))
+        +th('💰 '+(ar?'رسوم الشهر':'Fees'),'#1e3a8a',ar?'الرسوم المدفوعة عن الشهر نفسه (رسوم + باص + أيام إضافية)':'Fees paid for this month (tuition + bus + extra days)')
+        +th('💵 '+(ar?'الإجمالي':'Total'),'#1e3a8a',ar?'كل المبالغ: الرسوم + التسجيل + الزي والأدوات + الساعات':'All money: fees + registration + uniform/tools + hours',true))
+  ).join('');
+  const yearHeaders=years.map(y=>`<th colspan="${ncolOf(y)}" style="padding:6px;text-align:center;${bd}background:#eef2ff;font-weight:900;color:#1e3a8a;${sep}">${y}</th>`).join('');
+  const width=150+years.reduce((s,y)=>s+ncolOf(y)*54,0);
+  const V=isV?VILLAS[scope]:null;
+  return `
+    <div style="background:${V?V.bg:'#fff'};border:1.5px solid ${V?V.c:'#e2e8f0'};border-radius:14px;padding:14px;overflow-x:auto;margin-bottom:10px">
+      <div style="font-weight:900;color:${V?V.c:'#1e3a8a'};font-size:.9rem">📈 ${ar?'تقرير الأداء الشهري — تحصيل الرسوم':'Monthly Performance — Fee Collection'} · ${_mpEsc(_mpScopeName(scope))}</div>
+      <div style="font-size:.7rem;color:#64748b;margin:3px 0 9px">${ar
+        ?'من 2026: العدّ حسب الشهر اللي الرسوم مدفوعة عنه (فترة الإيصال) مش تاريخ الدفع — اضغطي على أي رقم لعرض الأسماء.'
+        :'From 2026: counted by the month the fees are for (receipt period), not the payment date — click any number for the names.'}${isV?(ar?' إيصالات الزوار وأطفال الساعة (من غير ملف) في تقرير الفرع كله فقط.':' Guest / hourly receipts (no file) are in the whole-branch report only.'):''}</div>
+      <table style="width:100%;border-collapse:collapse;font-size:.8rem;min-width:${width}px;background:#fff">
         <thead>
           <tr style="background:#f8fafc">
-            <th rowspan="2" style="padding:7px 9px;text-align:right;border-bottom:1px solid #e5e7eb;vertical-align:bottom">${lang==='ar'?'الشهر':'Month'}</th>
+            <th rowspan="2" style="padding:7px 9px;text-align:right;${bd}vertical-align:bottom">${ar?'الشهر':'Month'}</th>
             ${yearHeaders}
           </tr>
           <tr style="background:#f8fafc">${subHeaders}</tr>
@@ -4015,35 +4165,162 @@ function renderMonthlyPerformance(){
         <tbody>${bodyRows}</tbody>
       </table>
     </div>`;
+}
+function renderMonthlyPerformance(){
+  const container=el('monthly-perf-summary');
+  if(!container) return;
+  if(curRole!=='admin'){ container.innerHTML=''; container.style.display='none'; return; }
+  const idx=mpIndex(), cur=_mpCurMon();
+  const set=new Set();
+  idx.payMons.forEach(m=>{ if(m<=cur&&m>='2020-01') set.add(m); });
+  idx.byMon.forEach((x,m)=>{ if(m<=cur&&m>='2025-01') set.add(m); });   // paid in advance → the month shows once it starts
+  const allMonths=[...set].sort();
+  if(!allMonths.length){ container.innerHTML=''; container.style.display='none'; return; }
+  const scopes=villasOn()?(villaActive()?[curVilla]:['all','1','2']):['all'];
+  const ar=lang==='ar';
+  const nFix=idx.fixAll.filter(it=>it.mon>='2026-01').length;
+  const fixLine=nFix?`<div onclick="mpOpenFixList()" style="cursor:pointer;background:#fffbeb;border:1.5px solid #fcd34d;border-radius:10px;padding:8px 12px;margin-bottom:10px;font-size:.78rem;font-weight:700;color:#92400e">⚠️ ${ar
+      ?nFix+' إيصال فترتهم (من – إلى) مكتوبة غلط — اتحسبوا على أقرب شهر منطقي. اضغطي لعرض القائمة وتصحيحهم.'
+      :nFix+' receipts have an impossible period (from – to) — counted on the nearest sensible month. Click for the list.'}</div>`:'';
+  container.innerHTML=fixLine+scopes.map(s=>_mpTable(idx,allMonths,s)).join('');
   container.style.display='block';
+}
+function _mpOverlay(id,color,title,body){
+  document.getElementById(id)?.remove();
+  const ov=document.createElement('div');
+  ov.id=id;
+  ov.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:9999;overflow-y:auto;padding:16px';
+  ov.innerHTML=`<div style="background:#fff;border-radius:14px;max-width:980px;margin:0 auto;font-family:'Tajawal',sans-serif;overflow:hidden">
+    <div style="background:${color};color:#fff;padding:12px 16px;display:flex;justify-content:space-between;align-items:center;gap:8px">
+      <div class="mp-title" style="font-weight:900">${title}</div>
+      <div style="display:flex;gap:6px">
+        <button onclick="mpPrint('${id}')" style="background:rgba(255,255,255,.25);color:#fff;border:none;border-radius:8px;padding:4px 12px;cursor:pointer;font-family:inherit;font-weight:700">🖨️ ${lang==='ar'?'طباعة':'Print'}</button>
+        <button onclick="document.getElementById('${id}').remove()" style="background:rgba(255,255,255,.25);color:#fff;border:none;border-radius:8px;padding:4px 12px;cursor:pointer;font-size:1rem">✕</button>
+      </div>
+    </div>
+    <div class="mp-body" style="padding:12px">${body}</div>
+  </div>`;
+  document.body.appendChild(ov);
+  ov.addEventListener('click',e=>{ if(e.target===ov) ov.remove(); });
+}
+function mpPrint(id){
+  const ov=document.getElementById(id); if(!ov) return;
+  const body=ov.querySelector('.mp-body'); const head=ov.querySelector('.mp-title');
+  const w=window.open('','_blank'); if(!w) return;
+  w.document.write(`<!doctype html><html dir="${lang==='ar'?'rtl':'ltr'}"><head><meta charset="utf-8"><title>${_mpEsc(head?head.textContent:'')}</title>
+    <style>body{font-family:Tajawal,Arial,sans-serif;margin:14px;color:#111}table{width:100%;border-collapse:collapse;font-size:11px;margin-bottom:10px}th,td{border:1px solid #cbd5e1;padding:4px 6px}h2{font-size:15px;margin:0 0 10px}@media print{.noprint{display:none}}</style></head>
+    <body><h2>${_mpEsc(head?head.textContent:'')}</h2>${body?body.innerHTML:''}</body></html>`);
+  w.document.close(); setTimeout(()=>{ try{ w.focus(); w.print(); }catch(e){} },350);
+}
+function _mpWhy(why){
+  const ar=lang==='ar';
+  return ({
+    order:ar?'تاريخ "إلى" قبل تاريخ "من"':'"To" date is before "From" date',
+    far:ar?'تاريخ الفترة بعيد عن تاريخ الدفع أو مكتوب غلط':'Period date is far from the payment date or mistyped',
+    nofile:ar?'الإيصال مربوط بملف طفل مش موجود في الفرع ده (محوّل أو محذوف) — الفلوس محسوبة والطفل لأ':'Receipt linked to a child file that is not in this branch — money counted, child not',
+    zero:ar?'دفع رسوم لكن الرسوم في ملفه صفر — راجعي الرسوم في الملف':'Paid tuition but the fee in the file is zero',
+    dates:ar?'دفع عن الشهر ده لكن ملفه بيقول خرج قبله أو لسه ما بدأش — راجعي تاريخ الالتحاق/الخروج':'Paid for this month but the file says left before it / not started yet',
+  })[why]||why;
+}
+function mpOpenDetail(mon,scope){
+  if(curRole!=='admin') return;
+  const ar=lang==='ar';
+  const R=mpMonth(mpIndex(),mon,scope);
+  const td='padding:5px 8px;border-bottom:1px solid #e5e7eb;';
+  const box=(n,label,bg,col)=>`<div style="flex:1 1 105px;background:${bg};border-radius:11px;padding:9px;text-align:center"><div style="font-size:1.25rem;font-weight:900;color:${col}">${n}</div><div style="font-size:.7rem;font-weight:700;color:${col}">${label}</div></div>`;
+  const recNums=row=>[...new Set((row.recs||[]).map(r=>r.receiptNum).filter(Boolean))].join('، ');
+  const reason=row=>{ const a=[...new Set((row.recs||[]).map(r=>(r.notes||'').trim()).filter(Boolean))]; if(row.c.feeNotes&&row.c.feeNotes.trim()) a.push((ar?'شرح الرسوم: ':'Fee note: ')+row.c.feeNotes.trim()); return a.join(' | '); };
+  const sec=(title,color,n,html)=>`<div style="font-weight:900;color:${color};margin:12px 0 5px;font-size:.88rem">${title} (${n})</div>${n?html:`<div style="color:#9ca3af;font-size:.78rem;padding:2px 4px">—</div>`}`;
+  const kidsTable=(rows,cols)=>`<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:.78rem">
+      <thead><tr style="background:#f8fafc">${cols.map(c=>`<th style="${td}text-align:${c.al||'right'}">${c.h}</th>`).join('')}</tr></thead>
+      <tbody>${rows.map((row,i)=>`<tr>${cols.map(c=>`<td style="${td}text-align:${c.al||'right'};${c.st||''}">${c.f(row,i)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+  const byName=(a,b)=>String(a.c.name).localeCompare(String(b.c.name));
+  const cNum={h:'#',f:(r,i)=>i+1,st:'color:#9ca3af'};
+  const cName={h:ar?'الطفل':'Child',f:r=>_mpEsc(r.c.name),st:'font-weight:700'};
+  const cCls={h:ar?'الفصل':'Class',f:r=>_mpEsc(r.c.className||'—')};
+  const cDue={h:ar?'المستحق':'Due',al:'center',f:r=>fmtNum(Math.round(r.due))};
+  const cPaid={h:ar?'المدفوع عن الشهر':'Paid for the month',al:'center',f:r=>fmtNum(Math.round(r.paid)),st:'color:#059669;font-weight:700'};
+  const cRem={h:ar?'المتبقي':'Remaining',al:'center',f:r=>fmtNum(Math.round(r.rem)),st:'color:#dc2626;font-weight:800'};
+  const cRec={h:ar?'رقم الإيصال':'Receipt',f:r=>_mpEsc(recNums(r)),st:'font-size:.72rem;color:#475569'};
+  const cWhy={h:ar?'السبب / الملاحظات':'Reason / notes',f:r=>_mpEsc(reason(r))||'<span style="color:#9ca3af">—</span>',st:'font-size:.72rem'};
+  const full=R.full.slice().sort(byName), part=R.part.slice().sort((a,b)=>b.rem-a.rem), unpaid=R.unpaid.slice().sort(byName), excl=R.excl.slice().sort(byName);
+  let h=`<div style="display:flex;gap:8px;flex-wrap:wrap">
+      ${box(R.full.length,'✅ '+(ar?'دفع كامل':'Paid in full'),'#d1fae5','#065f46')}
+      ${box(R.part.length,'⚠️ '+(ar?'دفع جزء':'Paid part'),'#fef3c7','#92400e')}
+      ${box(R.unpaid.length,'❌ '+(ar?'لم يدفع':'Unpaid'),'#fee2e2','#991b1b')}
+      ${box(R.excl.length,'⏸️ '+(ar?'مستبعد':'Excluded'),'#f1f5f9','#475569')}
+      ${scope==='all'?box(R.hourly.kids,'🕐 '+(ar?'أطفال بالساعة':'Hourly children')+(R.hourly.visits?` — ${R.hourly.visits} ${ar?'زيارة':'visits'}`:''),'#cffafe','#155e75'):''}
+    </div>
+    <div style="margin-top:9px;background:#eff6ff;border:1.5px solid #bfdbfe;border-radius:11px;padding:9px 12px;font-size:.8rem;display:flex;gap:14px;flex-wrap:wrap">
+      <span>💰 ${ar?'رسوم الشهر':'Fees for the month'}: <b>${fmtNum(Math.round(R.fees))}</b></span>
+      <span>🧾 ${ar?'تسجيل + زي + أدوات':'Registration + uniform + tools'}: <b>${fmtNum(Math.round(R.other))}</b></span>
+      <span>🕐 ${ar?'ساعات (بالساعة + إضافي)':'Hours (hourly + overtime)'}: <b>${fmtNum(Math.round(R.hour))}</b></span>
+      <span style="font-weight:900;color:#1e3a8a">💵 ${ar?'الإجمالي':'Total'}: ${fmtNum(Math.round(R.total))} ${ar?'د.إ':'AED'}</span>
+    </div>`;
+  h+=sec('✅ '+(ar?'دفعوا الشهر كامل':'Paid the full month'),'#059669',full.length,kidsTable(full,[cNum,cName,cCls,cDue,cPaid,cRec]));
+  h+=sec('⚠️ '+(ar?'دفعوا جزء من الرسوم':'Paid part of the fees'),'#d97706',part.length,kidsTable(part,[cNum,cName,cCls,cDue,cPaid,cRem,cRec,cWhy]));
+  h+=sec('❌ '+(ar?'لم يدفعوا':'Did not pay'),'#dc2626',unpaid.length,kidsTable(unpaid,[cNum,cName,cCls,cDue]));
+  h+=sec('⏸️ '+(ar?'مستبعدون (لم يدفعوا)':'Excluded (did not pay)'),'#64748b',excl.length,kidsTable(excl,[cNum,cName,cCls,{h:ar?'السبب':'Why',f:r=>r.why==='zero'?(ar?'الرسوم في الملف صفر':'Zero fee in the file'):r.why==='edge'?(ar?'التحق آخر أيام الشهر أو خرج أول أيامه':'Joined in the last days / left in the first days of the month'):(ar?'موقوف مؤقتًا':'Paused')}]));
+  if(scope==='all') h+=sec('🕐 '+(ar?'أطفال بالساعة (غير مسجلين)':'Hourly children (not registered)'),'#0e7490',R.hourly.list.length,
+    `<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:.78rem"><thead><tr style="background:#f8fafc"><th style="${td}text-align:right">#</th><th style="${td}text-align:right">${ar?'الطفل':'Child'}</th><th style="${td}text-align:center">${ar?'عدد الزيارات':'Visits'}</th><th style="${td}text-align:center">${ar?'المبلغ':'Amount'}</th></tr></thead>
+      <tbody>${R.hourly.list.map((o,i)=>`<tr><td style="${td}color:#9ca3af">${i+1}</td><td style="${td}font-weight:700">${_mpEsc(o.name)}</td><td style="${td}text-align:center">${o.visits}</td><td style="${td}text-align:center">${fmtNum(Math.round(o.amount))}</td></tr>`).join('')}
+      <tr style="background:#ecfeff;font-weight:900"><td colspan="2" style="${td}">${ar?'الإجمالي':'Total'} — ${R.hourly.kids} ${ar?'طفل':'children'}</td><td style="${td}text-align:center">${R.hourly.visits}</td><td style="${td}text-align:center">${fmtNum(Math.round(R.hourly.amount))}</td></tr></tbody></table></div>`);
+  h+=sec('🔎 '+(ar?'محتاج مراجعة':'Needs review'),'#b45309',R.review.length,
+    `<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:.76rem"><thead><tr style="background:#fffbeb"><th style="${td}text-align:right">${ar?'الإيصال':'Receipt'}</th><th style="${td}text-align:right">${ar?'الطفل':'Child'}</th><th style="${td}text-align:right">${ar?'الفترة المكتوبة':'Written period'}</th><th style="${td}text-align:right">${ar?'الملاحظة':'Issue'}</th></tr></thead>
+      <tbody>${R.review.map(it=>`<tr><td style="${td}">${it.r?_mpEsc(it.r.receiptNum)+' <span style="color:#9ca3af">('+_mpEsc(it.r.date||'')+')</span>':'—'}</td><td style="${td}font-weight:700">${_mpEsc(it.c?it.c.name:(it.r?_mpCleanName(it.r.childName):''))}</td><td style="${td}direction:ltr;text-align:right;white-space:nowrap">${it.r?_mpEsc((it.r.fromDate||'—')+' → '+(it.r.toDate||'—')):'—'}</td><td style="${td}">${_mpWhy(it.why)}</td></tr>`).join('')}</tbody></table></div>`);
+  _mpOverlay('mp-detail-ov','#1e3a8a','📈 '+_mpEsc(_mpScopeName(scope))+' — '+_mpMonName(mon),h);
+}
+function mpOpenFixList(){
+  if(curRole!=='admin') return;
+  const ar=lang==='ar';
+  const idx=mpIndex();
+  const list=idx.fixAll.filter(it=>it.mon>='2026-01').sort((a,b)=>String(b.r.date||'').localeCompare(String(a.r.date||'')));
+  const td='padding:5px 8px;border-bottom:1px solid #e5e7eb;';
+  const h=`<div style="font-size:.78rem;color:#374151;margin-bottom:8px">${ar
+      ?'الإيصالات دي فترتها مكتوبة بتاريخ مستحيل، فالتقرير حسبها على الشهر اللي في آخر عمود. لتصحيحها: افتحي الإيصال من صفحة الإيصالات واضغطي تعديل وصحّحي "من – إلى".'
+      :'These receipts have an impossible period, so the report counted them on the month in the last column. To correct: open the receipt, Edit, and fix "From – To".'}</div>
+    <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:.76rem"><thead><tr style="background:#fffbeb">
+      <th style="${td}text-align:right">#</th><th style="${td}text-align:right">${ar?'الإيصال':'Receipt'}</th><th style="${td}text-align:right">${ar?'تاريخ الدفع':'Paid on'}</th><th style="${td}text-align:right">${ar?'الطفل':'Child'}</th>
+      <th style="${td}text-align:right">${ar?'الفترة المكتوبة':'Written period'}</th><th style="${td}text-align:center">${ar?'المبلغ':'Total'}</th><th style="${td}text-align:right">${ar?'المشكلة':'Issue'}</th><th style="${td}text-align:right">${ar?'اتحسب على':'Counted in'}</th></tr></thead>
+    <tbody>${list.map((it,i)=>`<tr><td style="${td}color:#9ca3af">${i+1}</td><td style="${td}font-weight:700">${_mpEsc(it.r.receiptNum)}</td><td style="${td}">${_mpEsc(it.r.date||'')}</td><td style="${td}">${_mpEsc(it.c?it.c.name:_mpCleanName(it.r.childName))}</td>
+      <td style="${td}direction:ltr;text-align:right;white-space:nowrap">${_mpEsc((it.r.fromDate||'—')+' → '+(it.r.toDate||'—'))}</td><td style="${td}text-align:center">${fmtNum(it.r.total)}</td><td style="${td}">${_mpWhy(it.why)}</td><td style="${td}font-weight:700">${_mpMonName(it.mon)}</td></tr>`).join('')}</tbody></table></div>`;
+  _mpOverlay('mp-fix-ov','#b45309','⚠️ '+(ar?'إيصالات فترتها مكتوبة غلط':'Receipts with an impossible period')+' ('+list.length+')',h);
+}
+// Stops an impossible fee period at the door (new receipt and edit). Returns '' when fine,
+// '!…' for a period that cannot be saved, or a question to confirm.
+function mpPeriodProblem(date,from,to){
+  const ar=lang==='ar';
+  if(!from&&!to) return '';
+  const p=_mpD(date), f=from?_mpD(from):null, t=to?_mpD(to):null;
+  if((from&&f==null)||(to&&t==null)) return '!'+(ar?'❌ تاريخ فترة الرسوم مكتوب غلط (راجعي السنة)':'❌ The fees period has an invalid date (check the year)');
+  if(f!=null&&t!=null&&t<f) return '!'+(ar?'❌ تاريخ "إلى" قبل تاريخ "من" — صحّحي فترة الرسوم':'❌ "To" date is before "From" date — please fix the fees period');
+  if(p!=null&&((f!=null&&Math.abs(f-p)>100*_MPDAY)||(t!=null&&(t<p-100*_MPDAY||t>p+400*_MPDAY))))
+    return ar?`⚠️ فترة الرسوم بعيدة عن تاريخ الإيصال:\n\nتاريخ الإيصال: ${date}\nالفترة: ${from||'—'} → ${to||'—'}\n\nالتواريخ دي صح؟ (موافق = حفظ، إلغاء = أرجع أصحّح)`
+             :`⚠️ The fees period is far from the receipt date:\n\nReceipt date: ${date}\nPeriod: ${from||'—'} → ${to||'—'}\n\nAre these dates correct? (OK = save, Cancel = go back)`;
+  return '';
 }
 function renderPV(){
   if(curRole!=='admin'){el('pvcard').style.display='none';return;}
   el('pvcard').style.display='block';
   const month=el('pvmon')?.value||monthOf(new Date());
-  const active=DB.children.filter(c=>!c.leaveDate&&c.fee>0);
-  if(!active.length){el('pvcont').innerHTML=`<div class="empty"><div class="ei">👶</div><p>لا يوجد أطفال</p></div>`;return;}
-  let ok=0,miss=0,part=0,totalExp=0,totalPaid=0;
-  active.forEach(c=>{
-    const paid=DB.receipts.filter(r=>!r.isCancelled&&String(r.childId)===String(c.id)&&recCoversMonth(r,month)).reduce((s,r)=>s+r.total,0);
-    const exp=c.fee+Number((c.bus==='Yes'||c.bus==='نعم')?c.busFee||0:0)+(c.friFee||0)+(c.satFee||0)+(c.sunFee||0);
-    const diff=exp-paid;
-    totalExp+=exp; totalPaid+=paid;
-    if(paid===0) miss++;
-    else if(diff<=0) ok++;
-    else part++;
-  });
+  // same counting as the Monthly Performance table (and the same villa when one is on screen)
+  const scope=villaActive()?curVilla:'all';
+  const R=mpMonth(mpIndex(),month,scope);
+  const ok=R.full.length, part=R.part.length, miss=R.unpaid.length;
+  if(!(ok+part+miss)){el('pvcont').innerHTML=`<div class="empty"><div class="ei">👶</div><p>لا يوجد أطفال</p></div>`;return;}
+  const rows=[...R.full,...R.part,...R.unpaid];
+  const totalExp=rows.reduce((s,r)=>s+r.due,0), totalPaid=rows.reduce((s,r)=>s+r.paid,0);
   const pct=totalExp>0?Math.min(100,Math.round(totalPaid/totalExp*100)):0;
   el('pvcont').innerHTML=`
     <div class="sboxes" style="margin-bottom:10px">
-      <div class="sbox sg"><div class="sv">${ok}</div><div class="sk">${t('paid')}</div></div>
+      <div class="sbox sg" onclick="mpOpenDetail('${month}','${scope}')" style="cursor:pointer"><div class="sv">${ok}</div><div class="sk">${t('paid')}</div></div>
       <div class="sbox sy" onclick="showPartialList()" style="cursor:pointer" title="${lang==='ar'?'اضغطي لعرض القائمة':'Click to view list'}"><div class="sv">${part}</div><div class="sk">${t('partial')} ${part?'🔍':''}</div></div>
-      <div class="sbox sr"><div class="sv">${miss}</div><div class="sk">${t('notPaid')}</div></div>
+      <div class="sbox sr" onclick="mpOpenDetail('${month}','${scope}')" style="cursor:pointer"><div class="sv">${miss}</div><div class="sk">${t('notPaid')}</div></div>
     </div>
     <div style="background:#f0fdf4;border:1.5px solid #86efac;border-radius:10px;padding:10px 14px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
       <div>
-        <div style="font-size:.7rem;color:#166534;font-weight:700;margin-bottom:2px">💰 ${lang==='ar'?'إجمالي الشهر':'Month Total'} — ${month}</div>
-        <div style="font-size:.76rem;color:#374151">${lang==='ar'?'متوقع':'Expected'}: <b>${fmtNum(totalExp)}</b> د.إ &nbsp;|&nbsp; ${lang==='ar'?'محصّل':'Collected'}: <b style="color:#059669">${fmtNum(totalPaid)}</b> د.إ ${totalExp-totalPaid>0?`&nbsp;|&nbsp; ${lang==='ar'?'متبقي':'Remaining'}: <b style="color:#dc2626">${fmtNum(totalExp-totalPaid)}</b> د.إ`:''}</div>
+        <div style="font-size:.7rem;color:#166534;font-weight:700;margin-bottom:2px">💰 ${lang==='ar'?'رسوم الشهر':'Month Fees'} — ${month}${scope!=='all'?' — '+_mpEsc(_mpScopeName(scope)):''}</div>
+        <div style="font-size:.76rem;color:#374151">${lang==='ar'?'متوقع':'Expected'}: <b>${fmtNum(Math.round(totalExp))}</b> د.إ &nbsp;|&nbsp; ${lang==='ar'?'محصّل':'Collected'}: <b style="color:#059669">${fmtNum(Math.round(totalPaid))}</b> د.إ ${totalExp-totalPaid>0.5?`&nbsp;|&nbsp; ${lang==='ar'?'متبقي':'Remaining'}: <b style="color:#dc2626">${fmtNum(Math.round(totalExp-totalPaid))}</b> د.إ`:''}</div>
       </div>
       <div style="font-size:1.4rem;font-weight:900;color:${pct>=100?'#059669':pct>=50?'#d97706':'#dc2626'}">${pct}%</div>
     </div>
@@ -4052,16 +4329,12 @@ function renderPV(){
 function showPartialList(){
   const month=el('pvmon')?.value||monthOf(new Date());
   const ar=lang==='ar';
-  const esc=s=>String(s??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
-  const rows=[];
-  DB.children.filter(c=>!c.leaveDate&&c.fee>0).forEach(c=>{
-    const recs=DB.receipts.filter(r=>!r.isCancelled&&String(r.childId)===String(c.id)&&recCoversMonth(r,month));
-    const paid=recs.reduce((s,r)=>s+r.total,0);
-    const exp=c.fee+Number((c.bus==='Yes'||c.bus==='نعم')?c.busFee||0:0)+(c.friFee||0)+(c.satFee||0)+(c.sunFee||0);
-    if(paid<=0||exp-paid<=0) return;
-    const reasons=[...new Set(recs.map(r=>(r.notes||'').trim()).filter(Boolean))];
-    if(c.feeNotes&&c.feeNotes.trim()) reasons.push((ar?'شرح الرسوم: ':'Fee note: ')+c.feeNotes.trim());
-    rows.push({name:c.name,exp,paid,rem:exp-paid,reason:reasons.join(' | ')});
+  const esc=_mpEsc;
+  const R=mpMonth(mpIndex(),month,villaActive()?curVilla:'all');
+  const rows=R.part.map(p=>{
+    const reasons=[...new Set((p.recs||[]).map(r=>(r.notes||'').trim()).filter(Boolean))];
+    if(p.c.feeNotes&&p.c.feeNotes.trim()) reasons.push((ar?'شرح الرسوم: ':'Fee note: ')+p.c.feeNotes.trim());
+    return {name:p.c.name,exp:Math.round(p.due),paid:Math.round(p.paid),rem:Math.round(p.rem),reason:reasons.join(' | ')};
   });
   rows.sort((a,b)=>b.rem-a.rem);
   const tExp=rows.reduce((s,r)=>s+r.exp,0), tPaid=rows.reduce((s,r)=>s+r.paid,0), tRem=rows.reduce((s,r)=>s+r.rem,0);
@@ -4893,6 +5166,9 @@ async function saveReceipt(){
   const childId=el('rch').value;const rDate=el('rdate').value;let rNum=v('rnum');
   if(!childId||!rDate||!rNum){showAlert('recalert',t('fillRequired'),true);return;}
   if(!el('rfrom').value||!el('rto').value){showAlert('recalert',lang==='ar'?'❌ من فضلك حددي فترة الرسوم (من تاريخ - إلى تاريخ)':'❌ Please set the fees period (From Date - To Date)',true);return;}
+  // the monthly reports count a receipt by its period, so an impossible period must not be saved
+  { const _pp=mpPeriodProblem(rDate,el('rfrom').value,el('rto').value);
+    if(_pp){ if(_pp[0]==='!'){ showAlert('recalert',_pp.slice(1),true); return; } if(!confirm(_pp)) return; } }
 
   // ── Auto-fix: ensure receipt number prefix matches pay method ──
   const pm=el('rpaymethod')?.value||'cash';
@@ -23303,6 +23579,9 @@ async function saveEditRec(){
   const vat = Math.round((clo*0.05 + sup*0.05)*100)/100;
   const tot = Math.round((fee+reg+bus+clo+sup+fri+sat+sun+hourF+vat)*100)/100;
   const vatType = (clo||sup) ? '5' : 'exempt';
+
+  { const _pp=mpPeriodProblem(el('edit-rdate').value,el('edit-rfrom')?.value||'',el('edit-rto')?.value||'');
+    if(_pp){ if(_pp[0]==='!'){ el('edit-rec-alert').innerHTML='<span style="color:red">'+_pp.slice(1)+'</span>'; return; } if(!confirm(_pp)) return; } }
 
   // Build old values string for audit log
   const oldVals = 'Fee:'+r.fee+' Reg:'+r.reg+' Bus:'+r.bus+' Clo:'+r.clothes+' Sup:'+r.tools+' Total:'+r.total;
