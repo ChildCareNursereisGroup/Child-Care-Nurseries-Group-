@@ -2434,7 +2434,7 @@ let ANTHROPIC_KEY = localStorage.getItem('anthropic_key') || '';
 // Bump this string on every future edit to index.html — checkForUpdate() compares it
 // against the live deployed file so an open tab can prompt for a refresh instead of
 // silently running stale code (open tabs on shared/manager devices never reload on their own).
-const APP_VERSION='2026-12-03-4';
+const APP_VERSION='2026-12-04-1';
 const SUPA_URL = 'https://gsosfpjknvoqltzusmsu.supabase.co';
 const SUPA_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imdzb3NmcGprbnZvcWx0enVzbXN1Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzE5MDA4MTQsImV4cCI6MjA4NzQ3NjgxNH0.d2h2mi7rxzgC4vYgPKiFdh5OCVJk_mHlQ1SVaiTVauM';
 const sb = supabase.createClient(SUPA_URL, SUPA_KEY, {auth:{persistSession:false, autoRefreshToken:true, detectSessionInUrl:false}});
@@ -16797,6 +16797,7 @@ async function loadStaff(){
       }
     }
   }
+  if(curRole==='admin'){ try{ await lnLoad(); }catch(e){} }   // staff loans (owner only) — needed by the payroll sheet
   try{ slrDashAlarm(); }catch(e){}
 }
 
@@ -26037,7 +26038,7 @@ function showHRTab(id, btn){
   const p=el(id); if(p) p.classList.add('on');
   if(btn) btn.classList.add('on');
   if(id==='hr-leave-dashboard'){ populateLADBranchFilter(); populateLADEntryStaff(); renderLeaveAttDashboard(); }
-  if(id==='hr-payroll')     { populatePayrollBranch(); renderPayroll(); }
+  if(id==='hr-payroll')     { populatePayrollBranch(); renderPayroll(); if(curRole==='admin'&&!(LN.loaded&&LN.ok)) lnLoad().then(()=>{ if(LN.ok) renderPayroll(); }).catch(()=>{}); }
   if(id==='hr-sal-history') { populateSHStaffSelect(); }
   if(id==='hr-leaves')   { 
     // Show panel immediately, load data async
@@ -30992,20 +30993,137 @@ async function importSalaryHistoryExcel(file, targetStaffId){
 // ═══════════════════════════════════════════════════
 //  STAFF LOANS & SALARY ADVANCES — نظام السلف
 // ═══════════════════════════════════════════════════
+// Kept in the database table staff_loans: one row per staff member, owner (admin) only, so the
+// loans show on every device. The browser copy stays as a spare for when the server cannot be
+// reached. Loans that an older version saved only in this browser are sent up once, the first
+// time the owner opens the system in that browser.
+const LN={loaded:false,loading:null,ok:false,err:'',rows:{},q:Promise.resolve(),state:''};
+const _LN_KEY=/^loans_(b\d+)_(.+)$/;
+function _lnNorm(d){ return (d&&Array.isArray(d.loans))?d.loans.filter(l=>l&&l.id!=null):[]; }
+function _lnCopy(a){ try{ return JSON.parse(JSON.stringify(Array.isArray(a)?a:[])); }catch(e){ return []; } }
+// staff ids this browser holds loans for (old keys were written per branch on screen)
+function _lnLocalIds(){
+  const ids=new Set();
+  try{ for(let i=0;i<localStorage.length;i++){ const m=_LN_KEY.exec(localStorage.key(i)||''); if(m) ids.add(m[2]); } }catch(e){}
+  return ids;
+}
+function _lnLocalAll(staffId){
+  const out=[], seen=new Set(), sid=String(staffId);
+  try{
+    for(let i=0;i<localStorage.length;i++){
+      const k=localStorage.key(i), m=_LN_KEY.exec(k||''); if(!m||m[2]!==sid) continue;
+      let a=[]; try{ a=JSON.parse(localStorage.getItem(k)||'[]'); }catch(e){}
+      (Array.isArray(a)?a:[]).forEach(l=>{ if(l&&l.id!=null&&!seen.has(String(l.id))){ seen.add(String(l.id)); out.push(l); } });
+    }
+  }catch(e){}
+  return out;
+}
+function _lnLocalWrite(staffId,loans){
+  const sid=String(staffId);
+  try{
+    const old=[]; for(let i=0;i<localStorage.length;i++){ const k=localStorage.key(i), m=_LN_KEY.exec(k||''); if(m&&m[2]===sid) old.push(k); }
+    old.forEach(k=>localStorage.removeItem(k));
+    localStorage.setItem('loans_'+curBid+'_'+sid,JSON.stringify(Array.isArray(loans)?loans:[]));
+  }catch(e){}
+}
+// staff whose last save in this browser has not reached the server yet
+function _lnPendGet(){ try{ return new Set((JSON.parse(localStorage.getItem('loans_pending')||'[]')||[]).map(String)); }catch(e){ return new Set(); } }
+function _lnPendSet(s){ try{ localStorage.setItem('loans_pending',JSON.stringify([...s])); }catch(e){} }
+async function _lnPush(sid,loans){
+  if(curRole!=='admin') return false;
+  try{
+    const {error}=await sb.from('staff_loans').upsert({staff_id:String(sid),data:{v:1,loans:_lnCopy(loans)},updated_at:new Date().toISOString()},{onConflict:'staff_id'});
+    if(error) throw error;
+    return true;
+  }catch(e){ LN.err=(e&&e.message)||String(e); console.warn('staff_loans save failed:',LN.err); return false; }
+}
+// loan ids this browser has already seen on the server: one that is missing there later was
+// deleted from another device; one never seen there is new and still has to be sent up
+function _lnSeenGet(){ try{ return new Set((JSON.parse(localStorage.getItem('loans_seen')||'[]')||[]).map(String)); }catch(e){ return new Set(); } }
+function _lnSeenAdd(loans){ try{ const s=_lnSeenGet(); (loans||[]).forEach(l=>{ if(l&&l.id!=null) s.add(String(l.id)); }); localStorage.setItem('loans_seen',JSON.stringify([...s])); }catch(e){} }
+// Bring this browser and the server together. Nothing is thrown away: a loan only this browser
+// holds is sent up; of two copies of the same loan the one with more paid off is kept (payments
+// only ever add up); a staff member whose last save never arrived goes up as this browser has it.
+async function _lnSyncUp(){
+  const pend=_lnPendGet(), seen=_lnSeenGet();
+  let sent=0, fail=0; const failed=new Set();
+  for(const sid of _lnLocalIds()){
+    const local=_lnLocalAll(sid), server=LN.rows[sid]||[];
+    let merged=null, added=0;
+    if(pend.has(sid)){
+      // this browser's copy is the newer one; a loan the server has that this browser never saw came from another device and stays
+      added=local.filter(l=>!server.some(x=>String(x.id)===String(l.id))).length;
+      merged=local.concat(server.filter(x=>!local.some(l=>String(l.id)===String(x.id))&&!seen.has(String(x.id))));
+    }
+    else {
+      const byId=new Map(local.map(l=>[String(l.id),l])); let changed=false;
+      const out=server.map(x=>{ const l=byId.get(String(x.id)); if(l&&Number(l.remaining)<Number(x.remaining)){ changed=true; return l; } return x; });
+      local.forEach(l=>{ const k=String(l.id); if(!server.some(x=>String(x.id)===k)&&!seen.has(k)){ out.push(l); changed=true; added++; } });
+      if(changed) merged=out;
+    }
+    if(merged){
+      if(await _lnPush(sid,merged)){ LN.rows[sid]=_lnCopy(merged); pend.delete(sid); sent+=added; }
+      else { fail++; failed.add(sid); }                           // the browser copy stays as it is; tried again next time
+    }
+  }
+  _lnPendSet(pend);
+  Object.keys(LN.rows).forEach(sid=>{ if(!failed.has(sid)&&!pend.has(sid)){ _lnLocalWrite(sid,LN.rows[sid]); _lnSeenAdd(LN.rows[sid]); } });   // spare copy = server copy
+  if(sent&&!fail){ try{ showToast(lang==='ar'?('✅ السلف اللي كانت على المتصفح ده بس اتحفظت على السيرفر ('+sent+')'):('✅ Loans kept only in this browser are now saved on the server ('+sent+')')); }catch(e){} }
+}
+async function lnLoad(force){
+  if(curRole!=='admin') return LN;
+  if(LN.loaded&&LN.ok&&!force) return LN;
+  if(LN.loading) return LN.loading;
+  LN.loading=(async()=>{
+    try{
+      await LN.q;                                                  // let a save that is on its way finish first
+      const {data,error}=await sb.from('staff_loans').select('staff_id,data');
+      if(error) throw error;
+      const rows={};
+      (data||[]).forEach(r=>{ let d=r.data; if(typeof d==='string'){ try{ d=JSON.parse(d); }catch(e){ d=null; } } rows[String(r.staff_id)]=_lnNorm(d); });
+      LN.rows=rows; LN.ok=true; LN.err='';
+      await _lnSyncUp();
+    }catch(e){ LN.ok=false; LN.err=(e&&e.message)||String(e); console.warn('staff_loans not available:',LN.err); }
+    LN.loaded=true; LN.loading=null; return LN;
+  })();
+  return LN.loading;
+}
 function getLoans(staffId){
-  try{ return JSON.parse(localStorage.getItem('loans_'+curBid+'_'+staffId)||'[]'); }
-  catch(e){ return []; }
+  const sid=String(staffId);
+  if(LN.loaded&&LN.ok) return _lnCopy(LN.rows[sid]);
+  return _lnLocalAll(sid);                                         // server not reached: what this browser holds
 }
 function saveLoans(staffId, loans){
-  localStorage.setItem('loans_'+curBid+'_'+staffId, JSON.stringify(loans));
+  const sid=String(staffId); loans=_lnCopy(loans);
+  LN.rows[sid]=loans;
+  _lnLocalWrite(sid,loans);
+  const p=_lnPendGet(); p.add(sid); _lnPendSet(p);                 // cleared only when the server confirms
+  _lnStatus('saving');
+  LN.q=LN.q.then(()=>_lnPush(sid,LN.rows[sid])).then(ok=>{
+    const x=_lnPendGet(); if(ok) x.delete(sid); else x.add(sid); _lnPendSet(x);
+    if(ok) _lnSeenAdd(LN.rows[sid]);
+    _lnStatus(ok?'ok':'fail');
+  });
 }
+function _lnStatusHtml(){
+  const ar=lang==='ar', st=LN.state||((LN.loaded&&LN.ok)?'ok':'fail');
+  const box=(bg,bd,c,t)=>`<div style="background:${bg};border:1.5px solid ${bd};color:${c};border-radius:9px;padding:6px 11px;font-size:.74rem;font-weight:700;margin-bottom:10px">${t}</div>`;
+  if(st==='saving') return box('#eff6ff','#bfdbfe','#1e3a8a',ar?'⏳ جاري الحفظ على السيرفر...':'⏳ Saving to the server...');
+  if(st==='ok') return box('#f0fdf4','#bbf7d0','#065f46',ar?'☁️ السلف محفوظة على السيرفر — هتلاقيها من أي جهاز.':'☁️ Loans are saved on the server — they show on every device.');
+  return box('#fef2f2','#fecaca','#991b1b',ar?'⚠️ السيرفر مش واصل دلوقتي — المعروض هو نسخة المتصفح ده بس. أي تعديل هيتبعت للسيرفر لوحده أول ما يوصل.':'⚠️ The server cannot be reached now — this is this browser\'s copy only. Changes are sent to the server as soon as it answers.');
+}
+function _lnStatus(st){ LN.state=st; const e=document.getElementById('ln_status'); if(e) e.innerHTML=_lnStatusHtml(); }
 
-function openLoanModal(staffId){
+async function openLoanModal(staffId){
+  if(curRole!=='admin') return;
   const s=DB.staff.find(x=>String(x.id)===String(staffId));
   if(!s) return;
   el('loan-modal-title').textContent='💳 Loans & Advances — '+(s.name||'');
-  renderLoanModal(staffId);
+  el('loan-modal-body').innerHTML='<div style="text-align:center;padding:18px;color:#6b7280;font-size:.85rem">⏳</div>';
   el('loan-modal').classList.add('on');
+  try{ await lnLoad(true); }catch(e){}                             // fresh copy: another device may have changed it
+  LN.state='';
+  renderLoanModal(staffId);
 }
 
 function renderLoanModal(staffId){
@@ -31016,6 +31134,7 @@ function renderLoanModal(staffId){
   const thisMonthDeduct=active.reduce((t,l)=>t+Math.min(l.remaining,l.installment),0);
 
   el('loan-modal-body').innerHTML=`
+    <div id="ln_status">${_lnStatusHtml()}</div>
     ${active.length?`
     <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-bottom:14px">
       <div style="background:#fef3c7;border-radius:10px;padding:10px;text-align:center">
