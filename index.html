@@ -2434,7 +2434,7 @@ let ANTHROPIC_KEY = localStorage.getItem('anthropic_key') || '';
 // Bump this string on every future edit to index.html — checkForUpdate() compares it
 // against the live deployed file so an open tab can prompt for a refresh instead of
 // silently running stale code (open tabs on shared/manager devices never reload on their own).
-const APP_VERSION='2026-12-04-2';
+const APP_VERSION='2026-12-04-3';
 const SUPA_URL = 'https://gsosfpjknvoqltzusmsu.supabase.co';
 const SUPA_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imdzb3NmcGprbnZvcWx0enVzbXN1Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzE5MDA4MTQsImV4cCI6MjA4NzQ3NjgxNH0.d2h2mi7rxzgC4vYgPKiFdh5OCVJk_mHlQ1SVaiTVauM';
 const sb = supabase.createClient(SUPA_URL, SUPA_KEY, {auth:{persistSession:false, autoRefreshToken:true, detectSessionInUrl:false}});
@@ -16954,11 +16954,13 @@ function renderStaff(){
       const bal = calcLeaveBalance(s.id);
       const alarm = bal.remaining >= 15; // Alert: 15+ days unused leave
       const dueComp = bal.remaining > 0;
+      const adv = Number(bal.advance||0);
       leaveBadge = `<div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-top:5px">
         <span style="background:${alarm?'#fef3c7':'#f0fdf4'};color:${alarm?'#92400e':'#065f46'};border:1px solid ${alarm?'#fde68a':'#86efac'};border-radius:7px;padding:2px 9px;font-size:.7rem;font-weight:700">
           🏖️ ${lang==='ar'?'رصيد الإجازة':'Leave Balance'}: <b>${bal.remaining}</b> ${lang==='ar'?'يوم':'days'}
           ${alarm ? '⚠️' : ''}
         </span>
+        ${adv>0 ? `<span style="background:#fee2e2;color:#991b1b;border:1px solid #fca5a5;border-radius:7px;padding:2px 9px;font-size:.7rem;font-weight:800">⏩ ${lang==='ar'?'إجازة مقدم':'Advance leave'}: -${adv} ${lang==='ar'?'يوم':'days'}</span>` : ''}
         ${dueComp ? `<span style="background:#fdf4ff;color:#5b21b6;border:1px solid #e9d5ff;border-radius:7px;padding:2px 9px;font-size:.7rem;font-weight:700">💰 ${lang==='ar'?'بدل إجازة':'Compensation'}: ${fmtNum(bal.compensation)} AED</span>` : ''}
         ${alarm ? `<span style="background:#dc2626;color:#fff;border-radius:7px;padding:2px 9px;font-size:.7rem;font-weight:800;animation:pulse 1.5s infinite">🔔 ${lang==='ar'?'يستحق إجازة / بدل':'Leave/Comp Due!'}</span>` : ''}
       </div>`;
@@ -27890,11 +27892,13 @@ function calcLeaveBalance(staffId, endDateStr){
   // the leave report (slrCalc) so every screen shows the same numbers. The money rate is unchanged here.
   if(typeof SLR!=='undefined'&&SLR.loaded&&SLR.opening[String(staffId)]){
     const r=slrCalc(staffId,endDateStr);
-    if(r&&!r.noStart) return {entitled:r.earned,taken:r.taken,takenInSystem,takenBefore,remaining:r.balance,
+    if(r&&!r.noStart) return {entitled:r.earned,taken:r.taken,takenInSystem,takenBefore,remaining:r.balance,advance:Number(r.advance||0),
       compensation:Math.round(r.balance*dailyRate*100)/100,dailyRate,yearsWorked:Math.round(r.worked/365*100)/100,actualDays,calcMethod:'تقرير الإجازات (365 يوم عمل)'};
   }
 
-  return {entitled,taken,takenInSystem,takenBefore,remaining,compensation,dailyRate,
+  // Leave taken beyond what was earned = taken in advance (shown as a negative balance)
+  const advance=Math.max(0,taken-entitled);
+  return {entitled,taken,takenInSystem,takenBefore,remaining,advance,compensation,dailyRate,
     yearsWorked:Math.round(yearsWorked*100)/100,actualDays,calcMethod};
 }
 
@@ -28021,10 +28025,18 @@ function calcLeaveDays(){
   const basic=Number(s2?.basicSalary||0);
   const dailyRate=basic/30;
   if(type==='annual'){
-    const afterBalance=bal.remaining-days;
+    // Current balance: positive = days left, negative = days already taken in advance
+    const curBal=bal.remaining-Number(bal.advance||0);
+    // A leave dated on/before the reviewed opening balance is already counted in it — not deducted again
+    const op=(typeof SLR!=='undefined'&&SLR.opening)?SLR.opening[String(staffId)]:null;
+    const lfStart=el('lf_start')?.value||'';
+    const inOpening=!!(op&&op.asOf&&lfStart&&lfStart<=op.asOf);
+    const afterBalance=inOpening?curBal:curBal-days;
+    const fmtBal=v=>v<0?`${v} يوم (مقدم ${-v} يوم)`:`${v} يوم`;
     info.innerHTML=`<div style="background:${afterBalance<0?'#fee2e2':'#f0fdf4'};border-radius:8px;padding:8px;font-size:.78rem">
-      رصيد الإجازة المتبقي: <b>${bal.remaining} يوم</b> → بعد الطلب: <b style="color:${afterBalance<0?'#dc2626':'#059669'}">${afterBalance} يوم</b>
-      ${afterBalance<0?'<br>⚠️ تجاوز الرصيد المتاح':''}
+      رصيد الإجازة الحالي: <b>${fmtBal(curBal)}</b> → بعد الطلب: <b style="color:${afterBalance<0?'#dc2626':'#059669'}">${fmtBal(afterBalance)}</b>
+      ${inOpening?'<br>ℹ️ الإجازة دي قبل تاريخ الرصيد الافتتاحي ('+op.asOf+') ومحسوبة فيه — مش هتتخصم تاني':''}
+      ${!inOpening&&afterBalance<0?'<br>⚠️ تجاوز الرصيد المتاح — الفرق هيتسجل إجازة مقدم':''}
     </div>`;
   } else if(type==='sick'){
     const cert=el('lf_cert')?.value==='1';
@@ -29888,7 +29900,8 @@ async function renderLeaveAttDashboard(){
 
         <div style="padding:10px 12px;border-right:1px solid #f1f5f9;text-align:center;background:${alarm?'#fef3c7':'inherit'}">
           <div style="font-size:.65rem;color:${alarm?'#92400e':'#6b7280'};margin-bottom:3px">⚖️ Remaining</div>
-          <div style="font-size:1.2rem;font-weight:900;color:${alarm?'#dc2626':'#059669'}">${bal.remaining} days</div>
+          <div style="font-size:1.2rem;font-weight:900;color:${(alarm||bal.advance>0)?'#dc2626':'#059669'}">${bal.advance>0?('-'+bal.advance):bal.remaining} days</div>
+          ${bal.advance>0?`<div style="font-size:.62rem;color:#dc2626;font-weight:700">⏩ Advance (مقدم)</div>`:''}
           ${alarm?`<div style="font-size:.62rem;color:#dc2626;font-weight:700">⚠️ Action needed</div>`:''}
         </div>
 
