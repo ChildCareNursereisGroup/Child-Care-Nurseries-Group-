@@ -2433,7 +2433,7 @@ let ANTHROPIC_KEY = localStorage.getItem('anthropic_key') || '';
 // Bump this string on every future edit to index.html — checkForUpdate() compares it
 // against the live deployed file so an open tab can prompt for a refresh instead of
 // silently running stale code (open tabs on shared/manager devices never reload on their own).
-const APP_VERSION='2026-12-01-3';
+const APP_VERSION='2026-12-03-1';
 const SUPA_URL = 'https://gsosfpjknvoqltzusmsu.supabase.co';
 const SUPA_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imdzb3NmcGprbnZvcWx0enVzbXN1Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzE5MDA4MTQsImV4cCI6MjA4NzQ3NjgxNH0.d2h2mi7rxzgC4vYgPKiFdh5OCVJk_mHlQ1SVaiTVauM';
 const sb = supabase.createClient(SUPA_URL, SUPA_KEY, {auth:{persistSession:false, autoRefreshToken:true, detectSessionInUrl:false}});
@@ -3910,8 +3910,11 @@ function renderDashboard(){
 // ═══════════════════════════════════════════════════════════════════
 // The managers' monthly bonus is paid on the number of children who paid the full month, so:
 //  • a receipt counts in the month its PERIOD (from → to) is for, never by the day it was paid;
-//  • only the monthly dues count toward "full" (tuition + bus + extra days) — registration,
-//    uniform and tools are money of the month but do not make a child "paid";
+//  • "full" is judged on the monthly tuition alone, with or without the bus (the owner's rule);
+//    bus and extra days are fees of the month, registration / uniform / tools are other money —
+//    none of them makes a child "paid";
+//  • the bonus count = paid the month in full + paid more than half of the month's tuition;
+//    several whole months paid at once at a discount stay "part" with an automatic note;
 //  • a one-month period that straddles two calendar months (15th → 14th) counts ONCE, in the
 //    month holding most of its days; a period holding whole calendar months fills those months
 //    first (up to the child's dues) and the rest goes to the days before/after;
@@ -3981,8 +3984,8 @@ function mpSplit(parts,amount,due){
 // One pass over the receipts of the branch: who paid what, for which month.
 function mpIndex(){
   const kidById=new Map((DB.children||[]).map(c=>[String(c.id),c]));
-  const byMon=new Map(); const payMons=new Set(); const fixAll=[];
-  const M=m=>{ let x=byMon.get(m); if(!x){ x={kid:new Map(),kidRecs:new Map(),rows:[],hourly:[],fix:[],orphan:[]}; byMon.set(m,x); } return x; };
+  const byMon=new Map(); const payMons=new Set(); const fixAll=[]; const adv=new Map();
+  const M=m=>{ let x=byMon.get(m); if(!x){ x={kid:new Map(),kidTu:new Map(),kidRecs:new Map(),rows:[],hourly:[],fix:[],orphan:[]}; byMon.set(m,x); } return x; };
   (DB.receipts||[]).forEach(r=>{
     if(r.isCancelled) return;
     const pm=String(r.date||'').slice(0,7); if(_mpD(r.date)!=null) payMons.add(pm);
@@ -3990,13 +3993,21 @@ function mpIndex(){
     const hasKid=r.childId!=null&&r.childId!=='';
     const c=hasKid?(kidById.get(String(r.childId))||null):null;
     const fa=mpFeeItems(r), tot=Number(r.total)||0;
-    const sp=mpSplit(P.parts,fa,c?mpDue(c):0);
+    // tuition and the rest (bus + extra days) are shared out separately, each against its own monthly due
+    const tu=Number(r.fee)||0, cTu=c?(Number(c.fee)||0):0;
+    const per=new Map();
+    mpSplit(P.parts,tu,cTu).forEach(s=>{ const o=per.get(s.mon)||{amt:0,tu:0}; o.amt+=s.amt; o.tu+=s.amt; per.set(s.mon,o); });
+    mpSplit(P.parts,fa-tu,c?Math.max(0,mpDue(c)-cTu):0).forEach(s=>{ const o=per.get(s.mon)||{amt:0,tu:0}; o.amt+=s.amt; per.set(s.mon,o); });
+    const sp=[...per].map(([mon,o])=>({mon,amt:o.amt,tu:o.tu}));
+    // several whole months paid at once for a little less than the monthly fee = advance payment with a discount
+    const nWhole=P.parts.filter(p=>p.whole).length;
+    if(c&&nWhole>=2&&cTu>0&&tu<cTu*nWhole-0.005&&tu>=cTu*nWhole*0.8) adv.set(r.id,nWhole);
     let main;
     if(sp.length){ let b=sp[0]; sp.forEach(s=>{ if(s.amt>b.amt+0.005) b=s; }); main=b.mon; }
     else { const w=P.parts.find(p=>p.whole); if(w) main=w.mon; else { let b=P.parts[0]; P.parts.forEach(p=>{ if(p.days>b.days) b=p; }); main=b.mon; } }
     sp.forEach(s=>{
       const x=M(s.mon); x.rows.push({r,c,fee:s.amt,other:0,hour:0});
-      if(c){ const k=String(c.id); x.kid.set(k,(x.kid.get(k)||0)+s.amt); if(!x.kidRecs.has(k)) x.kidRecs.set(k,[]); x.kidRecs.get(k).push(r); }
+      if(c){ const k=String(c.id); x.kid.set(k,(x.kid.get(k)||0)+s.amt); x.kidTu.set(k,(x.kidTu.get(k)||0)+s.tu); if(!x.kidRecs.has(k)) x.kidRecs.set(k,[]); x.kidRecs.get(k).push(r); }
     });
     const hr=(Number(r.hourFee)||0)+(Number(r.overtimeFee)||0), oth=tot-fa-hr;
     const X=M(main);
@@ -4005,7 +4016,7 @@ function mpIndex(){
     if(hasKid&&!c) X.orphan.push(r);
     if(P.fix){ const it={r,c,why:P.fix,mon:main}; X.fix.push(it); fixAll.push(it); }
   });
-  return {byMon,payMons,fixAll,kidById};
+  return {byMon,payMons,fixAll,kidById,adv};
 }
 function mpPaused(c,mon){
   const ok=d=>/^20[2-9]\d-\d\d-\d\d/.test(String(d||''));
@@ -4024,31 +4035,38 @@ function _mpDaysIn(c,mon){
 // Everything about one month. scope: 'all' = the whole branch, '1' / '2' = one villa of Al Saada.
 function mpMonth(idx,mon,scope){
   const inScope=c=>scope==='all'||kidVilla(c)===scope;
-  const X=idx.byMon.get(mon)||{kid:new Map(),kidRecs:new Map(),rows:[],hourly:[],fix:[],orphan:[]};
+  const X=idx.byMon.get(mon)||{kid:new Map(),kidTu:new Map(),kidRecs:new Map(),rows:[],hourly:[],fix:[],orphan:[]};
   const first=mon+'-01', last=mon+'-31';
-  const R={mon,scope,full:[],part:[],unpaid:[],excl:[],review:[],fees:0,other:0,hour:0,total:0,newRegs:0,stopped:0,hourly:{visits:0,kids:0,amount:0,list:[]}};
+  const R={mon,scope,full:[],part:[],unpaid:[],excl:[],review:[],bonus:0,fees:0,other:0,hour:0,total:0,newRegs:0,stopped:0,hourly:{visits:0,kids:0,amount:0,list:[]}};
   (DB.children||[]).forEach(c=>{
     if(!inScope(c)) return;
     const k=String(c.id);
     const enrolled=!(c.joinDate&&c.joinDate>last)&&!(c.leaveDate&&c.leaveDate<first);
-    const paid=X.kid.get(k)||0, due=mpDue(c);
+    // due / paid = all monthly dues (tuition + bus + extra days); tuDue / tuPaid = the tuition alone.
+    // The owner's rule: "paid in full" is judged on the tuition only (with or without the bus), and a
+    // child counts for the staff bonus when the month is paid in full OR more than half of it is paid.
+    const paid=X.kid.get(k)||0, tuPaid=X.kidTu.get(k)||0, due=mpDue(c), tuDue=Number(c.fee)||0;
     if(paid>0.005){
-      const row={c,due,paid,rem:Math.max(0,due-paid),recs:X.kidRecs.get(k)||[]};
-      const isPart=due>0&&paid<due-0.005;
+      const recs=X.kidRecs.get(k)||[];
+      const isPart=tuDue>0&&tuPaid<tuDue-0.005;
+      const row={c,due,paid,tuDue,tuPaid,rem:Math.max(0,tuDue-tuPaid),remOther:Math.max(0,(due-tuDue)-(paid-tuPaid)),recs,
+        adv:recs.reduce((m,r)=>Math.max(m,idx.adv.get(r.id)||0),0),
+        bonus:!isPart||tuPaid>tuDue/2+0.005};
       // the file says the child was not here this month: a full payment still counts (and is
       // flagged), a small leftover of an old long receipt does not make the child "paid part"
       if(isPart){ if(enrolled) R.part.push(row); } else R.full.push(row);
-      if(!(due>0)) R.review.push({c,why:'zero'});
+      if(!(tuDue>0)) R.review.push({c,why:'zero'});
       else if(!enrolled&&!isPart) R.review.push({c,why:'dates'});
     } else if(enrolled){
-      if(!(Number(c.fee)>0)) R.excl.push({c,why:'zero'});
+      if(!(tuDue>0)) R.excl.push({c,why:'zero'});
       else if(mpPaused(c,mon)) R.excl.push({c,why:'pause'});
       else if(_mpDaysIn(c,mon)<=5) R.excl.push({c,why:'edge'});   // joined in the last days / left in the first days
-      else R.unpaid.push({c,due,paid:0,rem:due,recs:[]});
+      else R.unpaid.push({c,due,paid:0,tuDue,tuPaid:0,rem:tuDue,remOther:Math.max(0,due-tuDue),recs:[],adv:0,bonus:false});
     }
     if(c.joinDate&&String(c.joinDate).slice(0,7)===mon) R.newRegs++;
     if(c.leaveDate&&String(c.leaveDate).slice(0,7)===mon) R.stopped++;
   });
+  R.bonus=R.full.length+R.part.filter(p=>p.bonus).length;
   X.rows.forEach(w=>{ if(scope!=='all'&&!(w.c&&inScope(w.c))) return; R.fees+=w.fee; R.other+=w.other; R.hour+=w.hour; });
   R.total=R.fees+R.other+R.hour;
   X.fix.forEach(it=>{ if(scope==='all'||(it.c&&inScope(it.c))) R.review.push({r:it.r,c:it.c,why:it.why}); });
@@ -4106,7 +4124,7 @@ function _mpTable(idx,allMonths,scope){
   if(!months.length) return '';
   const years=[...new Set(months.map(m=>m.slice(0,4)))].sort().reverse();   // newest year next to the month names
   const isOld=y=>y<'2026';
-  const ncolOf=y=>isOld(y)?7:(isV?8:9);
+  const ncolOf=y=>isOld(y)?7:(isV?9:10);
   let byKid=null;
   if(months.some(m=>m<'2026-01')){ byKid=new Map(); (DB.receipts||[]).forEach(r=>{ if(r.isCancelled||r.childId==null) return; const k=String(r.childId); if(!byKid.has(k)) byKid.set(k,[]); byKid.get(k).push(r); }); }
   const data={}; months.forEach(m=>{ data[m]=(m<'2026-01')?_mpLegacy(m,byKid):mpMonth(idx,m,scope); });
@@ -4124,7 +4142,9 @@ function _mpTable(idx,allMonths,scope){
       if(!d) return `<td colspan="${ncolOf(y)}" style="padding:6px;${bd}text-align:center;color:#cbd5e1;${sep}">—</td>`;
       if(d.old) return cell(d.full,'#059669','')+cell(d.partial,'#d97706','')+cell(d.none,'#dc2626','')+cell(d.excluded,'#64748b','')+cell(d.newRegs,'#0369a1','')+cell(d.stopped,'#7c3aed','')+money(d.totalPaid,'',true);
       const ck=`onclick="mpOpenDetail('${mon}','${scope}')" title="${ar?'اضغطي لعرض الأسماء':'Click for the names'}"`;
-      return cell(d.full.length,'#059669',ck)+cell(d.part.length,'#d97706',ck)+cell(d.unpaid.length,'#dc2626',ck)+cell(d.excl.length,'#64748b',ck)
+      return cell(d.full.length,'#059669',ck)+cell(d.part.length,'#d97706',ck)
+        +`<td ${ck} style="padding:6px;${bd}text-align:center;font-weight:900;color:${d.bonus?'#be185d':'#cbd5e1'};background:#fdf2f8;cursor:pointer">${d.bonus||'—'}</td>`
+        +cell(d.unpaid.length,'#dc2626',ck)+cell(d.excl.length,'#64748b',ck)
         +cell(d.newRegs,'#0369a1',ck)+cell(d.stopped,'#7c3aed',ck)
         +(isV?'':cell(d.hourly.kids,'#0e7490',ck,d.hourly.visits>d.hourly.kids?`<span style="font-weight:600;font-size:.66rem;color:#64748b"> (${d.hourly.visits})</span>`:''))
         +money(d.fees,ck)+money(d.total,ck,true);
@@ -4133,8 +4153,9 @@ function _mpTable(idx,allMonths,scope){
   }).join('');
   const th=(txt,color,tip,last)=>`<th ${tip?`title="${tip}"`:''} style="padding:5px;text-align:center;${bd}color:${color};font-size:.7rem;${last?sep:''}">${txt}</th>`;
   const subHeaders=years.map(y=>
-    th('✅ '+(ar?'كامل':'Full'),'#059669',isOld(y)?'':(ar?'دفع رسوم الشهر كاملة (رسوم + باص + أيام إضافية)':'Paid the full monthly dues (tuition + bus + extra days)'))
-    +th('⚠️ '+(ar?'جزء':'Part'),'#d97706',isOld(y)?'':(ar?'دفع جزء من رسوم الشهر':'Paid part of the monthly dues'))
+    th('✅ '+(ar?'كامل':'Full'),'#059669',isOld(y)?'':(ar?'دفع رسوم الشهر كاملة (بباص أو من غير — الباص مش داخل في الحكم)':'Paid the full monthly tuition (with or without the bus)'))
+    +th('⚠️ '+(ar?'جزء':'Part'),'#d97706',isOld(y)?'':(ar?'دفع جزء من رسوم الشهر':'Paid part of the monthly tuition'))
+    +(isOld(y)?'':th('🎯 '+(ar?'للمكافأة':'Bonus'),'#be185d',ar?'العدد المحسوب للمكافأة: دفع كامل + اللي دفع أكتر من نص رسوم الشهر':'Counted for the bonus: paid in full + paid more than half of the month'))
     +th('❌ '+(ar?'لم يدفع':'Unpaid'),'#dc2626','')
     +th('⏸️ '+(ar?'مستبعد':'Excl.'),'#64748b',isOld(y)?(ar?'رسوم صفر أو موقّف مؤقتًا':'Zero fee or paused'):(ar?'لم يدفع: رسومه صفر، أو موقوف مؤقتًا، أو التحق آخر أيام الشهر / خرج أول أيامه':'Did not pay: zero fee, paused, or joined in the last days / left in the first days'))
     +th('🆕 '+(ar?'جديد':'New'),'#0369a1','')
@@ -4182,10 +4203,11 @@ function renderMonthlyPerformance(){
   const fixLine=nFix?`<div onclick="mpOpenFixList()" style="cursor:pointer;background:#fffbeb;border:1.5px solid #fcd34d;border-radius:10px;padding:8px 12px;margin-bottom:10px;font-size:.78rem;font-weight:700;color:#92400e">⚠️ ${ar
       ?nFix+' إيصال فترتهم (من – إلى) مكتوبة غلط — اتحسبوا على أقرب شهر منطقي. اضغطي لعرض القائمة وتصحيحهم.'
       :nFix+' receipts have an impossible period (from – to) — counted on the nearest sensible month. Click for the list.'}</div>`:'';
-  container.innerHTML=fixLine+scopes.map(s=>_mpTable(idx,allMonths,s)).join('');
+  const bonusBtn=`<div style="margin-bottom:10px"><button onclick="mpOpenBonusForm()" style="background:#be185d;color:#fff;border:none;border-radius:10px;padding:8px 16px;cursor:pointer;font-family:'Tajawal',sans-serif;font-weight:800;font-size:.82rem">🎯 ${ar?'فورم متابعة المكافأة السنوية — يتملى من السيستم':'Annual Bonus Tracking Form — filled from the system'}</button></div>`;
+  container.innerHTML=fixLine+bonusBtn+scopes.map(s=>_mpTable(idx,allMonths,s)).join('');
   container.style.display='block';
 }
-function _mpOverlay(id,color,title,body){
+function _mpOverlay(id,color,title,body,printCall){
   document.getElementById(id)?.remove();
   const ov=document.createElement('div');
   ov.id=id;
@@ -4194,7 +4216,7 @@ function _mpOverlay(id,color,title,body){
     <div style="background:${color};color:#fff;padding:12px 16px;display:flex;justify-content:space-between;align-items:center;gap:8px">
       <div class="mp-title" style="font-weight:900">${title}</div>
       <div style="display:flex;gap:6px">
-        <button onclick="mpPrint('${id}')" style="background:rgba(255,255,255,.25);color:#fff;border:none;border-radius:8px;padding:4px 12px;cursor:pointer;font-family:inherit;font-weight:700">🖨️ ${lang==='ar'?'طباعة':'Print'}</button>
+        <button onclick="${printCall||`mpPrint('${id}')`}" style="background:rgba(255,255,255,.25);color:#fff;border:none;border-radius:8px;padding:4px 12px;cursor:pointer;font-family:inherit;font-weight:700">🖨️ ${lang==='ar'?'طباعة':'Print'}</button>
         <button onclick="document.getElementById('${id}').remove()" style="background:rgba(255,255,255,.25);color:#fff;border:none;border-radius:8px;padding:4px 12px;cursor:pointer;font-size:1rem">✕</button>
       </div>
     </div>
@@ -4222,6 +4244,13 @@ function _mpWhy(why){
     dates:ar?'دفع عن الشهر ده لكن ملفه بيقول خرج قبله أو لسه ما بدأش — راجعي تاريخ الالتحاق/الخروج':'Paid for this month but the file says left before it / not started yet',
   })[why]||why;
 }
+// Notes the report writes by itself next to a child (nothing is written on the receipt)
+function _mpAutoNotes(row){
+  const ar=lang==='ar', a=[];
+  if(row.adv) a.push(ar?`دفع مقدم ${row.adv} شهور بتخفيض`:`Paid ${row.adv} months in advance with a discount`);
+  if(row.remOther>0.5) a.push(ar?`باقي باص / أيام إضافية: ${fmtNum(Math.round(row.remOther))}`:`Bus / extra days still due: ${fmtNum(Math.round(row.remOther))}`);
+  return a;
+}
 function mpOpenDetail(mon,scope){
   if(curRole!=='admin') return;
   const ar=lang==='ar';
@@ -4229,7 +4258,7 @@ function mpOpenDetail(mon,scope){
   const td='padding:5px 8px;border-bottom:1px solid #e5e7eb;';
   const box=(n,label,bg,col)=>`<div style="flex:1 1 105px;background:${bg};border-radius:11px;padding:9px;text-align:center"><div style="font-size:1.25rem;font-weight:900;color:${col}">${n}</div><div style="font-size:.7rem;font-weight:700;color:${col}">${label}</div></div>`;
   const recNums=row=>[...new Set((row.recs||[]).map(r=>r.receiptNum).filter(Boolean))].join('، ');
-  const reason=row=>{ const a=[...new Set((row.recs||[]).map(r=>(r.notes||'').trim()).filter(Boolean))]; if(row.c.feeNotes&&row.c.feeNotes.trim()) a.push((ar?'شرح الرسوم: ':'Fee note: ')+row.c.feeNotes.trim()); return a.join(' | '); };
+  const reason=row=>{ const a=_mpAutoNotes(row).concat([...new Set((row.recs||[]).map(r=>(r.notes||'').trim()).filter(Boolean))]); if(row.c.feeNotes&&row.c.feeNotes.trim()) a.push((ar?'شرح الرسوم: ':'Fee note: ')+row.c.feeNotes.trim()); return a.join(' | '); };
   const sec=(title,color,n,html)=>`<div style="font-weight:900;color:${color};margin:12px 0 5px;font-size:.88rem">${title} (${n})</div>${n?html:`<div style="color:#9ca3af;font-size:.78rem;padding:2px 4px">—</div>`}`;
   const kidsTable=(rows,cols)=>`<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:.78rem">
       <thead><tr style="background:#f8fafc">${cols.map(c=>`<th style="${td}text-align:${c.al||'right'}">${c.h}</th>`).join('')}</tr></thead>
@@ -4238,15 +4267,18 @@ function mpOpenDetail(mon,scope){
   const cNum={h:'#',f:(r,i)=>i+1,st:'color:#9ca3af'};
   const cName={h:ar?'الطفل':'Child',f:r=>_mpEsc(r.c.name),st:'font-weight:700'};
   const cCls={h:ar?'الفصل':'Class',f:r=>_mpEsc(r.c.className||'—')};
-  const cDue={h:ar?'المستحق':'Due',al:'center',f:r=>fmtNum(Math.round(r.due))};
-  const cPaid={h:ar?'المدفوع عن الشهر':'Paid for the month',al:'center',f:r=>fmtNum(Math.round(r.paid)),st:'color:#059669;font-weight:700'};
+  const cDue={h:ar?'رسوم الشهر':'Monthly fee',al:'center',f:r=>fmtNum(Math.round(r.tuDue))};
+  const cPaid={h:ar?'المدفوع عن الشهر':'Paid for the month',al:'center',f:r=>fmtNum(Math.round(r.tuPaid)),st:'color:#059669;font-weight:700'};
   const cRem={h:ar?'المتبقي':'Remaining',al:'center',f:r=>fmtNum(Math.round(r.rem)),st:'color:#dc2626;font-weight:800'};
   const cRec={h:ar?'رقم الإيصال':'Receipt',f:r=>_mpEsc(recNums(r)),st:'font-size:.72rem;color:#475569'};
   const cWhy={h:ar?'السبب / الملاحظات':'Reason / notes',f:r=>_mpEsc(reason(r))||'<span style="color:#9ca3af">—</span>',st:'font-size:.72rem'};
-  const full=R.full.slice().sort(byName), part=R.part.slice().sort((a,b)=>b.rem-a.rem), unpaid=R.unpaid.slice().sort(byName), excl=R.excl.slice().sort(byName);
+  const cAuto={h:ar?'ملاحظة':'Note',f:r=>_mpEsc(_mpAutoNotes(r).join(' | '))||'<span style="color:#9ca3af">—</span>',st:'font-size:.72rem'};
+  const cBon={h:'🎯 '+(ar?'للمكافأة':'Bonus'),al:'center',f:r=>r.bonus?`<b style="color:#be185d">✔ ${ar?'أكتر من النص':'over half'}</b>`:`<span style="color:#9ca3af">✖ ${ar?'نص أو أقل':'half or less'}</span>`,st:'white-space:nowrap'};
+  const full=R.full.slice().sort(byName), part=R.part.slice().sort((a,b)=>(b.bonus-a.bonus)||(a.rem-b.rem)), unpaid=R.unpaid.slice().sort(byName), excl=R.excl.slice().sort(byName);
   let h=`<div style="display:flex;gap:8px;flex-wrap:wrap">
       ${box(R.full.length,'✅ '+(ar?'دفع كامل':'Paid in full'),'#d1fae5','#065f46')}
       ${box(R.part.length,'⚠️ '+(ar?'دفع جزء':'Paid part'),'#fef3c7','#92400e')}
+      ${box(R.bonus,'🎯 '+(ar?'للمكافأة (كامل + أكتر من النص)':'For the bonus (full + over half)'),'#fce7f3','#9d174d')}
       ${box(R.unpaid.length,'❌ '+(ar?'لم يدفع':'Unpaid'),'#fee2e2','#991b1b')}
       ${box(R.excl.length,'⏸️ '+(ar?'مستبعد':'Excluded'),'#f1f5f9','#475569')}
       ${scope==='all'?box(R.hourly.kids,'🕐 '+(ar?'أطفال بالساعة':'Hourly children')+(R.hourly.visits?` — ${R.hourly.visits} ${ar?'زيارة':'visits'}`:''),'#cffafe','#155e75'):''}
@@ -4257,8 +4289,8 @@ function mpOpenDetail(mon,scope){
       <span>🕐 ${ar?'ساعات (بالساعة + إضافي)':'Hours (hourly + overtime)'}: <b>${fmtNum(Math.round(R.hour))}</b></span>
       <span style="font-weight:900;color:#1e3a8a">💵 ${ar?'الإجمالي':'Total'}: ${fmtNum(Math.round(R.total))} ${ar?'د.إ':'AED'}</span>
     </div>`;
-  h+=sec('✅ '+(ar?'دفعوا الشهر كامل':'Paid the full month'),'#059669',full.length,kidsTable(full,[cNum,cName,cCls,cDue,cPaid,cRec]));
-  h+=sec('⚠️ '+(ar?'دفعوا جزء من الرسوم':'Paid part of the fees'),'#d97706',part.length,kidsTable(part,[cNum,cName,cCls,cDue,cPaid,cRem,cRec,cWhy]));
+  h+=sec('✅ '+(ar?'دفعوا الشهر كامل':'Paid the full month'),'#059669',full.length,kidsTable(full,[cNum,cName,cCls,cDue,cPaid,cRec,cAuto]));
+  h+=sec('⚠️ '+(ar?'دفعوا جزء من الرسوم':'Paid part of the fees'),'#d97706',part.length,kidsTable(part,[cNum,cName,cCls,cDue,cPaid,cRem,cBon,cRec,cWhy]));
   h+=sec('❌ '+(ar?'لم يدفعوا':'Did not pay'),'#dc2626',unpaid.length,kidsTable(unpaid,[cNum,cName,cCls,cDue]));
   h+=sec('⏸️ '+(ar?'مستبعدون (لم يدفعوا)':'Excluded (did not pay)'),'#64748b',excl.length,kidsTable(excl,[cNum,cName,cCls,{h:ar?'السبب':'Why',f:r=>r.why==='zero'?(ar?'الرسوم في الملف صفر':'Zero fee in the file'):r.why==='edge'?(ar?'التحق آخر أيام الشهر أو خرج أول أيامه':'Joined in the last days / left in the first days of the month'):(ar?'موقوف مؤقتًا':'Paused')}]));
   if(scope==='all') h+=sec('🕐 '+(ar?'أطفال بالساعة (غير مسجلين)':'Hourly children (not registered)'),'#0e7490',R.hourly.list.length,
@@ -4285,6 +4317,141 @@ function mpOpenFixList(){
     <tbody>${list.map((it,i)=>`<tr><td style="${td}color:#9ca3af">${i+1}</td><td style="${td}font-weight:700">${_mpEsc(it.r.receiptNum)}</td><td style="${td}">${_mpEsc(it.r.date||'')}</td><td style="${td}">${_mpEsc(it.c?it.c.name:_mpCleanName(it.r.childName))}</td>
       <td style="${td}direction:ltr;text-align:right;white-space:nowrap">${_mpEsc((it.r.fromDate||'—')+' → '+(it.r.toDate||'—'))}</td><td style="${td}text-align:center">${fmtNum(it.r.total)}</td><td style="${td}">${_mpWhy(it.why)}</td><td style="${td}font-weight:700">${_mpMonName(it.mon)}</td></tr>`).join('')}</tbody></table></div>`;
   _mpOverlay('mp-fix-ov','#b45309','⚠️ '+(ar?'إيصالات فترتها مكتوبة غلط':'Receipts with an impossible period')+' ('+list.length+')',h);
+}
+// ── Annual bonus tracking form: the owner's paper form, filled from the counts above ──
+// Schedule from her "Annual Bonus Schedule" sheet: [children from, AED]
+const MP_BONUS={manager:[[120,600],[100,500],[90,400],[80,300],[70,200]],teacher:[[45,250],[40,200],[35,150],[30,100]]};
+function mpBonusAmount(kind,n){ const t=(MP_BONUS[kind]||[]).find(x=>n>=x[0]); return t?t[1]:0; }
+// Children counted for the bonus in one month: paid the month in full, or more than half of it.
+// classes (teachers) = only the children whose file is in one of these classes.
+function mpBonusKids(idx,mon,scope,classes){
+  const R=mpMonth(idx,mon,scope);
+  let rows=R.full.concat(R.part.filter(p=>p.bonus));
+  if(classes&&classes.length){ const S=new Set(classes.map(x=>String(x).trim())); rows=rows.filter(r=>S.has(String(r.c.className||'').trim())); }
+  return rows;
+}
+function _mpAcadY1(){ const d=new Date(); return d.getMonth()>=8?d.getFullYear():d.getFullYear()-1; }   // the school year starts in September
+function _mpAcadMonths(y1){ return ['09','10','11','12'].map(m=>y1+'-'+m).concat(['01','02','03','04','05','06'].map(m=>(y1+1)+'-'+m)); }
+function _mpBonusState(){
+  const g=id=>document.getElementById(id);
+  const pos=g('mpb-pos-t')&&g('mpb-pos-t').checked?'teacher':'manager';
+  const y1=Number(g('mpb-year')&&g('mpb-year').value)||_mpAcadY1();
+  const scope=villasOn()?((g('mpb-villa')&&g('mpb-villa').value)||'1'):'all';
+  const classes=pos==='teacher'?[...document.querySelectorAll('.mpb-cls:checked')].map(x=>x.value):[];
+  return {pos,y1,scope,classes,name:((g('mpb-name')&&g('mpb-name').value)||'').trim(),amt:!!(g('mpb-amt')&&g('mpb-amt').checked)};
+}
+// The form itself (English, like the paper). blank = an empty copy to fill by hand.
+function _mpBonusFormHtml(o,blank){
+  const b=CB(); const V=o.scope!=='all'?VILLAS[o.scope]:null;
+  const place=(b?b.en:'')+(V?' — '+V.en+' · '+V.short:'');
+  const cur=_mpCurMon(); const idx=blank?null:mpIndex();
+  const EN=['January','February','March','April','May','June','July','August','September','October','November','December'];
+  const cls=o.pos==='teacher'?o.classes.join(' + '):'All classes';
+  const canCount=!blank&&(o.pos==='manager'||o.classes.length>0);
+  const showAmt=!blank&&o.amt;
+  let sum=0, open=false, old=false;
+  const nav='#1b3350', line='1px solid #b8c7d9';
+  const tdS=`border:${line};padding:0 8px;height:40px;font-size:12px;`;
+  const rows=_mpAcadMonths(o.y1).map(mon=>{
+    let n='', amt='';
+    if(canCount&&mon<=cur){
+      if(mon<'2026-01') old=true;
+      else {
+        const k=mpBonusKids(idx,mon,o.scope,o.classes).length, a=mpBonusAmount(o.pos,k);
+        n=String(k)+(mon===cur?' *':''); amt=a?String(a):'—';
+        if(mon===cur) open=true; else sum+=a;
+      }
+    }
+    const filled=n!=='';
+    return `<tr><td style="${tdS}">${EN[Number(mon.slice(5,7))-1]}</td><td style="${tdS}">${filled?_mpEsc(place):''}</td><td style="${tdS}">${filled?_mpEsc(cls):''}</td><td style="${tdS}text-align:center;font-weight:700;font-size:14px">${n}</td>${showAmt?`<td style="${tdS}text-align:center">${amt}</td>`:''}<td style="${tdS}"></td><td style="${tdS}"></td><td style="${tdS}"></td></tr>`;
+  }).join('');
+  const thS=`background:${nav};color:#fff;border:1px solid ${nav};padding:10px 8px;font-size:11px;text-align:left;-webkit-print-color-adjust:exact;print-color-adjust:exact;`;
+  const box=on=>on?'[ X ]':'[ &nbsp; ]';
+  const blankLine=n=>'_'.repeat(n);
+  const today=new Date(); const stamp=String(today.getDate()).padStart(2,'0')+'/'+String(today.getMonth()+1).padStart(2,'0')+'/'+today.getFullYear();
+  return `<div style="direction:ltr;text-align:left;font-family:Arial,Helvetica,sans-serif;color:#111;background:#fff;padding:6px 4px">
+    <div style="text-align:center;font-size:22px;font-weight:900;color:${nav};letter-spacing:.3px">CHILD CARE NURSERIES GROUP</div>
+    <div style="text-align:center;font-size:12px;color:#5b6b85;margin:6px 0 26px;letter-spacing:.4px">MONTHLY ENROLLMENT &amp; ANNUAL BONUS TRACKING FORM</div>
+    <table style="width:100%;border-collapse:collapse;font-size:13px;margin-bottom:14px"><tr>
+      <td style="padding:6px 0;width:56%">Staff name: ${!blank&&o.name?`<b style="border-bottom:1px solid #111;padding:0 10px">${_mpEsc(o.name)}</b>`:blankLine(36)}</td>
+      <td style="padding:6px 0">Academic year: ${blank?'20____ / 20____':`<b>${o.y1} / ${o.y1+1}</b>`}</td></tr><tr>
+      <td style="padding:6px 0">Position: ${box(!blank&&o.pos==='manager')} Manager &nbsp;&nbsp; ${box(!blank&&o.pos==='teacher')} Teacher</td>
+      <td style="padding:6px 0">Branch: ${blank?blankLine(28):`<b>${_mpEsc(place)}</b>`}</td></tr></table>
+    <table style="width:100%;border-collapse:collapse">
+      <thead><tr><th style="${thS}">Month</th><th style="${thS}">Nursery / Branch</th><th style="${thS}">Class(es)</th><th style="${thS}">No. of kids</th>${showAmt?`<th style="${thS}">Bonus by schedule (AED)</th>`:''}<th style="${thS}">Staff initials</th><th style="${thS}">Manager initials</th><th style="${thS}">Accounts initials</th></tr></thead>
+      <tbody>${rows}</tbody></table>
+    ${showAmt?`<div style="font-size:11px;color:#334155;margin-top:6px">Total by schedule for the closed months: <b>AED ${sum}</b></div>`:''}
+    <div style="font-size:13px;font-weight:700;margin-top:16px">Annual bonus amount (AED): ${blankLine(18)} &nbsp; Approved on: ${blankLine(18)}</div>
+    <div style="font-size:13px;font-weight:700;margin-top:16px">Manager signature: ${blankLine(25)} &nbsp; Accounts signature: ${blankLine(25)}</div>
+    <div style="font-size:13px;font-weight:700;margin-top:16px">Remarks / verification: ${blankLine(56)}</div>
+    <div style="font-size:13px;margin-top:14px">${blankLine(80)}</div>
+    <div style="font-size:10.5px;color:#334155;margin-top:16px;line-height:1.5">Complete one form per staff member. Record the verified monthly enrollment and obtain the required initials. For teachers, enter the combined enrollment of both assigned classes.${canCount?`<br>No. of kids = children who paid the month in full (with or without the bus) or more than half of it — system count on ${stamp}.${open?' * = month still open, count so far.':''}${old?' Months before January 2026 are left empty (enter by hand).':''}`:''}</div>
+    <div style="font-size:10px;color:#7b8794;margin-top:22px">Child Care Nurseries Group | Internal HR / Accounts</div>
+  </div>`;
+}
+function mpOpenBonusForm(){
+  if(curRole!=='admin') return;
+  const ar=lang==='ar';
+  const y1=_mpAcadY1();
+  const years=[y1-1,y1,y1+1].filter(y=>y>=2025);
+  // staff names come from the database at run time, for the suggestions list only
+  const staff=[...new Set((DB.staff||[]).filter(s=>String(s.workBranch||s.branchId||'')===String(curBid)).map(s=>String(s.name||'').trim()).filter(Boolean))].sort((a,b)=>a.localeCompare(b));
+  const lab='font-size:.76rem;font-weight:800;color:#334155;display:block;margin-bottom:3px';
+  const inp="font-family:'Tajawal',sans-serif;font-size:.84rem;padding:6px 9px;border:1.5px solid #cbd5e1;border-radius:9px;background:#fff";
+  const vSel=villasOn()?`<div><span style="${lab}">${ar?'الفيلا (كل فيلا لوحدها)':'Villa (each villa on its own)'}</span><select id="mpb-villa" onchange="mpBonusRefresh(true)" style="${inp}">${['1','2'].map(v=>`<option value="${v}" ${(villaActive()?curVilla:'1')===v?'selected':''}>${_mpEsc((ar?VILLAS[v].ar:VILLAS[v].en)+' · '+VILLAS[v].short)}</option>`).join('')}</select></div>`:'';
+  const body=`<div class="noprint">
+    <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end">
+      <div><span style="${lab}">${ar?'الوظيفة':'Position'}</span>
+        <label style="font-size:.84rem;font-weight:700;margin-inline-end:10px"><input type="radio" name="mpb-pos" id="mpb-pos-m" checked onchange="mpBonusRefresh()"> ${ar?'مديرة':'Manager'}</label>
+        <label style="font-size:.84rem;font-weight:700"><input type="radio" name="mpb-pos" id="mpb-pos-t" onchange="mpBonusRefresh()"> ${ar?'معلمة':'Teacher'}</label></div>
+      <div><span style="${lab}">${ar?'اسم الموظفة':'Staff name'}</span><input id="mpb-name" list="mpb-staff" oninput="mpBonusRefresh()" autocomplete="off" placeholder="${ar?'اكتبي أو اختاري الاسم':'Type or pick the name'}" style="${inp};min-width:210px"><datalist id="mpb-staff">${staff.map(n=>`<option value="${_mpEsc(n)}"></option>`).join('')}</datalist></div>
+      <div><span style="${lab}">${ar?'السنة الدراسية':'Academic year'}</span><select id="mpb-year" onchange="mpBonusRefresh()" style="${inp}">${years.map(y=>`<option value="${y}" ${y===y1?'selected':''}>${y} / ${y+1}</option>`).join('')}</select></div>
+      ${vSel}
+    </div>
+    <div id="mpb-clsbox" style="display:none;margin-top:10px;background:#f8fafc;border:1.5px solid #e2e8f0;border-radius:11px;padding:9px 12px">
+      <div style="${lab}">${ar?'فصول المعلمة — علّمي على الفصلين بتوعها (العدد بين القوسين = الأطفال الحاليين في الفصل)':'The teacher\'s classes — tick her two classes (number = children in the class now)'}</div>
+      <div id="mpb-clslist" style="display:flex;gap:6px 14px;flex-wrap:wrap"></div>
+    </div>
+    <div style="margin-top:10px;display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+      <label style="font-size:.8rem;font-weight:700;color:#334155"><input type="checkbox" id="mpb-amt" onchange="mpBonusRefresh()"> ${ar?'أضيفي عمود "مبلغ المكافأة حسب الجدول" لكل شهر':'Add a "bonus by schedule" column for each month'}</label>
+      <button onclick="mpBonusPrint(false)" style="background:#be185d;color:#fff;border:none;border-radius:9px;padding:7px 14px;cursor:pointer;font-family:inherit;font-weight:800;font-size:.8rem">🖨️ ${ar?'طباعة الفورم مليان':'Print the filled form'}</button>
+      <button onclick="mpBonusPrint(true)" style="background:#fff;color:#be185d;border:1.5px solid #be185d;border-radius:9px;padding:6px 14px;cursor:pointer;font-family:inherit;font-weight:800;font-size:.8rem">📄 ${ar?'طباعة فورم فاضي':'Print an empty form'}</button>
+    </div>
+    <div id="mpb-info" style="margin-top:10px;background:#fdf2f8;border:1.5px solid #fbcfe8;border-radius:11px;padding:8px 12px;font-size:.76rem;color:#831843;line-height:1.7"></div>
+  </div>
+  <div id="mpb-preview" style="margin-top:12px;border:1.5px solid #e2e8f0;border-radius:11px;padding:14px;overflow-x:auto"></div>`;
+  _mpOverlay('mp-bonus-ov','#be185d','🎯 '+(ar?'فورم متابعة المكافأة السنوية':'Annual Bonus Tracking Form')+' — '+_mpEsc(tBN(CB())),body,'mpBonusPrint(false)');
+  mpBonusRefresh(true);
+}
+function mpBonusRefresh(rebuildClasses){
+  if(curRole!=='admin') return;
+  const ar=lang==='ar';
+  const g=id=>document.getElementById(id);
+  if(!g('mpb-preview')) return;
+  let o=_mpBonusState();
+  if(rebuildClasses){
+    const cnt=new Map();
+    (DB.children||[]).forEach(c=>{ if(o.scope!=='all'&&kidVilla(c)!==o.scope) return; const k=String(c.className||'').trim(); if(!k) return; cnt.set(k,(cnt.get(k)||0)+(c.leaveDate?0:1)); });
+    const keep=new Set(o.classes);
+    g('mpb-clslist').innerHTML=[...cnt.keys()].sort((a,b)=>((cnt.get(b)>0)-(cnt.get(a)>0))||a.localeCompare(b)).map(k=>`<label style="font-size:.82rem;font-weight:700;white-space:nowrap"><input type="checkbox" class="mpb-cls" value="${_mpEsc(k)}" ${keep.has(k)?'checked':''} onchange="mpBonusRefresh()"> ${_mpEsc(k)} <span style="color:#94a3b8;font-weight:600">(${cnt.get(k)})</span></label>`).join('')||`<span style="color:#9ca3af;font-size:.8rem">—</span>`;
+    o=_mpBonusState();
+  }
+  g('mpb-clsbox').style.display=o.pos==='teacher'?'block':'none';
+  const tiers=MP_BONUS[o.pos].slice().reverse().map(x=>`<span dir="ltr" style="unicode-bidi:isolate;white-space:nowrap">${x[0]}+ = ${x[1]}</span>`).join(' &nbsp;|&nbsp; ');
+  g('mpb-info').innerHTML=(ar
+    ?`<b>العدد المحسوب:</b> الأطفال اللي دفعوا الشهر كامل (بباص أو من غير) + اللي دفعوا أكتر من نص رسوم الشهر — محسوب على الشهر اللي الرسوم مدفوعة عنه.<br><b>جدول مكافأة ${o.pos==='teacher'?'المعلمة (مجموع أطفال الفصلين)':'المديرة (إجمالي أطفال الحضانة)'}:</b> أقل من ${MP_BONUS[o.pos][MP_BONUS[o.pos].length-1][0]} = نفس المرتب &nbsp;|&nbsp; ${tiers} درهم.`
+    :`<b>Counted:</b> children who paid the month in full (with or without the bus) + children who paid more than half of the month — by the month the fees are for.<br><b>${o.pos==='teacher'?'Teacher schedule (children in both classes)':'Manager schedule (children in the nursery)'}:</b> below ${MP_BONUS[o.pos][MP_BONUS[o.pos].length-1][0]} = same salary &nbsp;|&nbsp; ${tiers} AED.`)
+    +(o.pos==='teacher'?`<br>${o.classes.length?(ar?'⚠️ الطفل بيتحسب على الفصل المكتوب في ملفه دلوقتي.':'⚠️ A child is counted in the class written in the file today.'):(ar?'<b style="color:#b91c1c">علّمي على فصول المعلمة علشان العدد يتملى.</b>':'<b style="color:#b91c1c">Tick the teacher\'s classes to fill the numbers.</b>')}`:'');
+  g('mpb-preview').innerHTML=_mpBonusFormHtml(o,false);
+}
+function mpBonusPrint(blank){
+  if(curRole!=='admin') return;
+  const o=_mpBonusState();
+  const w=window.open('','_blank'); if(!w) return;
+  w.document.write(`<!doctype html><html dir="ltr"><head><meta charset="utf-8"><title>Bonus Tracking Form${!blank&&o.name?' - '+_mpEsc(o.name):''}</title>
+    <style>@page{size:A4 portrait;margin:14mm}body{margin:0;-webkit-print-color-adjust:exact;print-color-adjust:exact}</style></head>
+    <body>${_mpBonusFormHtml(o,blank)}</body></html>`);
+  w.document.close(); setTimeout(()=>{ try{ w.focus(); w.print(); }catch(e){} },350);
 }
 // Stops an impossible fee period at the door (new receipt and edit). Returns '' when fine,
 // '!…' for a period that cannot be saved, or a question to confirm.
@@ -4332,9 +4499,9 @@ function showPartialList(){
   const esc=_mpEsc;
   const R=mpMonth(mpIndex(),month,villaActive()?curVilla:'all');
   const rows=R.part.map(p=>{
-    const reasons=[...new Set((p.recs||[]).map(r=>(r.notes||'').trim()).filter(Boolean))];
+    const reasons=_mpAutoNotes(p).concat([...new Set((p.recs||[]).map(r=>(r.notes||'').trim()).filter(Boolean))]);
     if(p.c.feeNotes&&p.c.feeNotes.trim()) reasons.push((ar?'شرح الرسوم: ':'Fee note: ')+p.c.feeNotes.trim());
-    return {name:p.c.name,exp:Math.round(p.due),paid:Math.round(p.paid),rem:Math.round(p.rem),reason:reasons.join(' | ')};
+    return {name:p.c.name,exp:Math.round(p.tuDue),paid:Math.round(p.tuPaid),rem:Math.round(p.rem),bonus:p.bonus,reason:reasons.join(' | ')};
   });
   rows.sort((a,b)=>b.rem-a.rem);
   const tExp=rows.reduce((s,r)=>s+r.exp,0), tPaid=rows.reduce((s,r)=>s+r.paid,0), tRem=rows.reduce((s,r)=>s+r.rem,0);
@@ -4352,9 +4519,10 @@ function showPartialList(){
         <thead><tr style="background:#fef3c7;color:#92400e">
           <th style="padding:7px 8px;text-align:right">#</th>
           <th style="padding:7px 8px;text-align:right">${ar?'الطفل':'Child'}</th>
-          <th style="padding:7px 8px;text-align:center">${ar?'المستحق':'Total Due'}</th>
+          <th style="padding:7px 8px;text-align:center">${ar?'رسوم الشهر':'Monthly fee'}</th>
           <th style="padding:7px 8px;text-align:center">${ar?'المدفوع':'Paid'}</th>
           <th style="padding:7px 8px;text-align:center">${ar?'المتبقي':'Remaining'}</th>
+          <th style="padding:7px 8px;text-align:center;white-space:nowrap">🎯 ${ar?'للمكافأة':'Bonus'}</th>
           <th style="padding:7px 8px;text-align:right">${ar?'سبب الدفع الجزئي':'Reason'}</th>
         </tr></thead>
         <tbody>${rows.map((r,i)=>`<tr style="border-bottom:1px solid #e5e7eb;${i%2?'background:#fafafa':''}">
@@ -4363,6 +4531,7 @@ function showPartialList(){
           <td style="padding:6px 8px;text-align:center">${fmtNum(r.exp)}</td>
           <td style="padding:6px 8px;text-align:center;color:#059669;font-weight:700">${fmtNum(r.paid)}</td>
           <td style="padding:6px 8px;text-align:center;color:#dc2626;font-weight:800">${fmtNum(r.rem)}</td>
+          <td style="padding:6px 8px;text-align:center;white-space:nowrap;font-weight:800;color:${r.bonus?'#be185d':'#9ca3af'}">${r.bonus?'✔ '+(ar?'أكتر من النص':'over half'):'✖ '+(ar?'نص أو أقل':'half or less')}</td>
           <td style="padding:6px 8px;font-size:.76rem;color:${r.reason?'#374151':'#9ca3af'}">${r.reason?esc(r.reason):(ar?'— غير مسجّل —':'— not recorded —')}</td>
         </tr>`).join('')}
         <tr style="background:#fffbeb;font-weight:900">
@@ -4370,6 +4539,7 @@ function showPartialList(){
           <td style="padding:8px;text-align:center">${fmtNum(tExp)}</td>
           <td style="padding:8px;text-align:center;color:#059669">${fmtNum(tPaid)}</td>
           <td style="padding:8px;text-align:center;color:#dc2626">${fmtNum(tRem)}</td>
+          <td style="padding:8px;text-align:center;color:#be185d">${rows.filter(r=>r.bonus).length}</td>
           <td></td>
         </tr></tbody></table>`:`<div style="padding:24px;text-align:center;color:#6b7280">${ar?'لا توجد مدفوعات جزئية':'No partial payments'}</div>`}
     </div>
