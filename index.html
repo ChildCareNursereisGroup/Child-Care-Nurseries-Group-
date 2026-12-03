@@ -1585,7 +1585,7 @@ main{padding:12px;max-width:960px;margin:0 auto}
 <!-- HR Sub-tabs -->
 <div style="display:flex;gap:4px;overflow-x:auto;padding:0 2px 8px;scrollbar-width:none;flex-wrap:nowrap">
   <button class="hr-tab on" onclick="showHRTab('hr-records',this)">👷 Staff</button>
-  <button class="hr-tab hr-admin-only" onclick="showHRTab('hr-leave-dashboard',this);renderLeaveAttDashboard()">🏖️ Leave & Attendance</button>
+  <button class="hr-tab hr-admin-only hr-mgr-ok" onclick="showHRTab('hr-leave-dashboard',this);renderLeaveAttDashboard()">🏖️ Leave & Attendance</button>
   <button class="hr-tab hr-admin-only" onclick="showHRTab('hr-payroll',this)">💰 Payroll</button>
   <button class="hr-tab hr-admin-only" onclick="showHRTab('hr-sal-history',this)">📋 Salary History</button>
   <button class="hr-tab hr-admin-only" onclick="showHRTab('hr-leaves',this)">📋 Leave Records</button>
@@ -2434,7 +2434,7 @@ let ANTHROPIC_KEY = localStorage.getItem('anthropic_key') || '';
 // Bump this string on every future edit to index.html — checkForUpdate() compares it
 // against the live deployed file so an open tab can prompt for a refresh instead of
 // silently running stale code (open tabs on shared/manager devices never reload on their own).
-const APP_VERSION='2026-12-04-1';
+const APP_VERSION='2026-12-04-2';
 const SUPA_URL = 'https://gsosfpjknvoqltzusmsu.supabase.co';
 const SUPA_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imdzb3NmcGprbnZvcWx0enVzbXN1Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzE5MDA4MTQsImV4cCI6MjA4NzQ3NjgxNH0.d2h2mi7rxzgC4vYgPKiFdh5OCVJk_mHlQ1SVaiTVauM';
 const sb = supabase.createClient(SUPA_URL, SUPA_KEY, {auth:{persistSession:false, autoRefreshToken:true, detectSessionInUrl:false}});
@@ -2944,7 +2944,7 @@ async function loadFromSupa(bid, opts) {
     await loadMedicalAndProgress(bid);
 
     // Load salary history in background (unlimited)
-    fetchAll(()=>sb.from('staff_salary_history').select('*'))      .then(sh=>{
+    fetchAll(()=>sb.from(curRole==='admin'?'staff_salary_history':'staff_leave_days').select('*'))      .then(sh=>{
         if(!sh||!sh.length) return;
         DB.salaryHistory={};
         sh.forEach(x=>{
@@ -2958,6 +2958,7 @@ async function loadFromSupa(bid, opts) {
             deductLoan:Number(x.deduct_loan||0)||undefined,
             deductOther:Number(x.deduct_other||0)||undefined,
             bonus:Number(x.bonus||0)||undefined, bonusReason:x.bonus_reason||undefined,
+            annualLeaveDays:Number(x.annual_leave_days||0), unpaidLeaveDays:Number(x.unpaid_leave_days||0), leaveCompPaid:!!x.leave_comp_paid,
           });
         });
       }).catch(()=>{});
@@ -3790,7 +3791,7 @@ async function showPage(page,btn){
     populateStaffBranchFilter();renderStaff();renderStaffAlerts();
     // Hide admin-only HR tabs for manager
     document.querySelectorAll('.hr-admin-only').forEach(btn=>{
-      btn.style.display=(curRole==='admin')?'':'none';
+      btn.style.display=(curRole==='admin'||(curRole==='manager'&&btn.classList.contains('hr-mgr-ok')))?'':'none';
     });
     // Show experience certificate button for admin only
     const expBtn=el('exp-cert-btn');
@@ -16769,8 +16770,11 @@ async function loadStaff(){
   if(!window._salaryHistoryLoaded){
     const allIds=(DB.staff||[]).map(s=>Number(s.id)).filter(Boolean);
     if(allIds.length){
-      const {data:shRows}=await sb.from('staff_salary_history')
-        .select('staff_id,month,present_days,absent_days,annual_leave_days,sick_days,unpaid_leave_days,amount,basic_salary,bonus,deduct_other,deduct_loan,leave_comp_paid')
+      // salaries are the owner's only: every other login reads the leave-days view (days, no money)
+      const _shAdm=curRole==='admin';
+      const {data:shRows}=await sb.from(_shAdm?'staff_salary_history':'staff_leave_days')
+        .select(_shAdm?'staff_id,month,present_days,absent_days,annual_leave_days,sick_days,unpaid_leave_days,amount,basic_salary,bonus,deduct_other,deduct_loan,leave_comp_paid'
+                      :'staff_id,month,present_days,absent_days,annual_leave_days,sick_days,unpaid_leave_days,leave_comp_paid')
         .in('staff_id', allIds);
       if(shRows){
         DB.salaryHistory=DB.salaryHistory||{};
@@ -16974,7 +16978,7 @@ function renderStaff(){
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap">
           <button class="btn bo bsm" onclick="openStaffForm('${s.id}')">✏️ Edit</button>
-          ${curRole==='admin'?`<button class="btn bsm" onclick="openLoanModal('${s.id}')" style="background:#fef3c7;color:#92400e;border:1.5px solid #fde68a;border-radius:8px;padding:4px 10px;cursor:pointer;font-size:.74rem;font-weight:700">💳 Loans</button>`:''}
+          ${(curRole==='admin'||curRole==='manager')?`<button class="btn bsm" onclick="openLoanModal('${s.id}')" style="background:#fef3c7;color:#92400e;border:1.5px solid #fde68a;border-radius:8px;padding:4px 10px;cursor:pointer;font-size:.74rem;font-weight:700">💳 Loans</button>`:''}
           ${curRole==='admin'&&isExited?`<button class="btn bsm" onclick="calcEOGForStaff('${s.id}')" style="background:#1e3a8a;color:#fff;border:none;border-radius:8px;padding:4px 10px;cursor:pointer;font-size:.74rem;font-weight:700">📋 EOS</button>`:''}
           ${curRole==='admin'?`<button class="btn bsm" onclick="csOpenStaffBonus('${s.id}')" style="background:#fce7f3;color:#9d174d;border:1.5px solid #fbcfe8;border-radius:8px;padding:4px 10px;cursor:pointer;font-size:.74rem;font-weight:700">🎯 ${lang==='ar'?'المكافأة':'Bonus'}</button>`:''}
           <button class="btn bd bsm" onclick="deleteStaff('${s.id}')">🗑</button>
@@ -26033,11 +26037,18 @@ DB.salaries  = []; // payroll records saved per month
 
 // ── HR Tab switcher ─────────────────────────────
 function showHRTab(id, btn){
+  // owner sees every tab; the manager only the staff list and the leave report
+  if(curRole!=='admin'&&id!=='hr-records'&&!(curRole==='manager'&&id==='hr-leave-dashboard')) return;
   document.querySelectorAll('.hr-panel').forEach(p=>p.classList.remove('on'));
   document.querySelectorAll('.hr-tab').forEach(b=>b.classList.remove('on'));
   const p=el(id); if(p) p.classList.add('on');
   if(btn) btn.classList.add('on');
-  if(id==='hr-leave-dashboard'){ populateLADBranchFilter(); populateLADEntryStaff(); renderLeaveAttDashboard(); }
+  if(id==='hr-leave-dashboard'){
+    const adm=curRole==='admin';
+    ['lad-view-overview-btn','lad-view-entry-btn'].forEach(b=>{ const x=el(b); if(x) x.style.display=adm?'':'none'; });
+    if(adm){ populateLADBranchFilter(); populateLADEntryStaff(); renderLeaveAttDashboard(); }
+    else ladShowView('leave365');
+  }
   if(id==='hr-payroll')     { populatePayrollBranch(); renderPayroll(); if(curRole==='admin'&&!(LN.loaded&&LN.ok)) lnLoad().then(()=>{ if(LN.ok) renderPayroll(); }).catch(()=>{}); }
   if(id==='hr-sal-history') { populateSHStaffSelect(); }
   if(id==='hr-leaves')   { 
@@ -27281,7 +27292,9 @@ async function renderSLR(force){
   if(sel&&sel.options.length<2) sel.innerHTML='<option value="all">🏢 All Branches</option>'+BRANCHES.map(b=>`<option value="${b.id}">${b.icon||''} ${slrEsc(b.en||b.ar)}</option>`).join('');
   if(!SLR.loaded||force) box.innerHTML='<div style="text-align:center;padding:30px;color:#6b7280">⏳ Loading…</div>';
   await slrLoad(force);
-  const bf=sel?.value||'all', q=(el('slr-search')?.value||'').toLowerCase();
+  const adm=curRole==='admin';
+  if(sel) sel.style.display=adm?'':'none';
+  const bf=adm?(sel?.value||'all'):curBid, q=(el('slr-search')?.value||'').toLowerCase();
   const rows=slrActiveStaff(bf).filter(s=>!q||(s.name||'').toLowerCase().includes(q)).map(s=>slrCalc(s.id)).filter(Boolean)
     .sort((a,b)=>slrBranchName(a.s).localeCompare(slrBranchName(b.s))||(a.s.name||'').localeCompare(b.s.name||''));
   const dueN=rows.filter(r=>r.due).length, soonN=rows.filter(r=>!r.due&&r.soon).length, aed=rows.reduce((t,r)=>t+r.aed,0);
@@ -27289,7 +27302,7 @@ async function renderSLR(force){
     <div class="sbox" style="background:#e0f2fe"><div class="sv" style="color:#0369a1">${rows.length}</div><div class="sk">Active Staff</div></div>
     <div class="sbox sr"><div class="sv">${dueN}</div><div class="sk">🔔 Leave allowance DUE</div></div>
     <div class="sbox sy"><div class="sv">${soonN}</div><div class="sk">⏳ Due within ${SLR_SOON_DAYS} days</div></div>
-    <div class="sbox" style="background:#fdf4ff"><div class="sv" style="color:#5b21b6">${Number(aed).toLocaleString('en')}</div><div class="sk">Balance (AED)</div></div>`;
+    ${adm?`<div class="sbox" style="background:#fdf4ff"><div class="sv" style="color:#5b21b6">${Number(aed).toLocaleString('en')}</div><div class="sk">Balance (AED)</div></div>`:''}`;
   const noHist=rows.filter(r=>!r.hasOpening&&!r.noStart).length;
   const warn=!SLR.tables
     ? `<div style="background:#fef3c7;border:1.5px solid #f59e0b;border-radius:10px;padding:9px 12px;font-size:.78rem;color:#92400e;margin-bottom:10px">⚠️ The old history (final Excel) is not loaded into the system yet — the figures below are counted from the contract start date only.</div>`
@@ -27308,14 +27321,14 @@ async function renderSLR(force){
       <td style="${td};text-align:center;font-weight:700">${slrNum(r.worked)}<div style="font-weight:400;color:#64748b;font-size:.66rem">${r.years} year(s)</div></td>
       <td style="${td};text-align:center">${r.earned} / ${slrNum(r.taken)}</td>
       <td style="${td};text-align:center;font-weight:800;color:${r.due?'#dc2626':'#1e293b'}">${slrNum(r.balance)}</td>
-      <td style="${td};text-align:center">${r.aed?Number(r.aed).toLocaleString('en'):'0'}</td>
+      ${adm?`<td style="${td};text-align:center">${r.aed?Number(r.aed).toLocaleString('en'):'0'}</td>`:''}
       <td style="${td};min-width:215px">${st}${r.due&&r.next?`<div style="color:#64748b;font-size:.66rem;margin-top:3px">Next year completes on ${r.next}</div>`:''}${r.note?`<div style="color:#64748b;font-size:.66rem;margin-top:3px;white-space:normal;max-width:240px">${slrEsc(r.note)}</div>`:''}</td>
     </tr>`;
   }).join('');
   const th='padding:7px 8px;text-align:left;font-size:.72rem;color:#fff;background:#1e3a8a;white-space:nowrap';
   box.innerHTML=warn+`<div style="font-size:.74rem;color:#475569;margin-bottom:8px;direction:ltr;text-align:left">Rule: 30 days for every completed 365 worked days from the start date. Unpaid absence delays the year; sick and approved leave do not.</div>
   <div style="overflow-x:auto;border:1.5px solid #e5e7eb;border-radius:12px;direction:ltr"><table style="border-collapse:collapse;width:100%;direction:ltr">
-    <thead><tr>${['','Employee','Start date used','Worked days','Earned / Taken','Balance (days)','Balance (AED)','Status'].map(h=>`<th style="${th}">${h}</th>`).join('')}</tr></thead>
+    <thead><tr>${['','Employee','Start date used','Worked days','Earned / Taken','Balance (days)','Balance (AED)','Status'].filter(h=>adm||h!=='Balance (AED)').map(h=>`<th style="${th}">${h}</th>`).join('')}</tr></thead>
     <tbody>${body||'<tr><td colspan="8" style="padding:20px;text-align:center;color:#9ca3af">No staff</td></tr>'}</tbody></table></div>`;
   window._slrRows=rows;
 }
@@ -27366,7 +27379,7 @@ function slrReportHTML(staffId, fullMap){
   const cut=slrAdd(today(),-Math.round(SLR_SICK_WINDOW_MONTHS*30.44)).slice(0,7);
   const sickWin=rows.filter(r=>r.m>cut).reduce((t,r)=>t+Number(r.s||0),0);
   const info=[s.nationality?'Nationality: '+slrEsc(s.nationality):'', 'DOB: '+slrDMY(s.dob), 'Start date used: '+slrDMY(c.start)+(c.basedOn?' ('+slrEsc(c.basedOn)+')':''),
-    'Contract: '+slrDMY(s.contractStart)+' - '+slrDMY(s.contractEnd), 'Salary '+Number(c.gross||0).toLocaleString('en')+' (basic '+Number(s.basicSalary||0).toLocaleString('en')+')', 'Status: '+((s.lastWorkingDay&&s.lastWorkingDay<today())?'Left '+slrDMY(s.lastWorkingDay):'Active')].filter(Boolean).join(' | ');
+    'Contract: '+slrDMY(s.contractStart)+' - '+slrDMY(s.contractEnd), (curRole==='admin'?'Salary '+Number(c.gross||0).toLocaleString('en')+' (basic '+Number(s.basicSalary||0).toLocaleString('en')+')':''), 'Status: '+((s.lastWorkingDay&&s.lastWorkingDay<today())?'Left '+slrDMY(s.lastWorkingDay):'Active')].filter(Boolean).join(' | ');
   const foot=c.noStart?'No start date in the staff file — cannot count the 365 days.'
     :`Start ${c.start} | ${slrNum(c.worked)} worked days = ${c.years} completed year(s) -> earned ${c.earned} days | Taken ${slrNum(c.taken)} | Balance ${slrNum(c.balance)} days${c.due?' DUE':''} | Next entitlement ${c.next}`;
   return `<div class="rep">
@@ -27376,7 +27389,7 @@ function slrReportHTML(staffId, fullMap){
     <table class="tot"><thead><tr><th>TOTALS</th><th>Days present</th><th>Absent days</th><th>Sick days</th><th>Annual leave (days)</th></tr></thead>
     <tbody>${Object.keys(years).sort().map(y=>`<tr><td>${y}</td><td>${slrNum(years[y].p)}</td><td>${slrNum(years[y].a)}</td><td>${slrNum(years[y].s)}</td><td>${slrNum(years[y].l)}</td></tr>`).join('')}</tbody></table>
     <div class="ft${c.due?' due':''}">${slrEsc(foot)}</div>
-    ${c.due?`<div class="al">LEAVE ALLOWANCE DUE: ${slrNum(c.balance)} days = ${Number(c.aed).toLocaleString('en')} AED (30 days = one full monthly salary)</div>`:''}
+    ${c.due?`<div class="al">LEAVE ALLOWANCE DUE: ${slrNum(c.balance)} days${curRole==='admin'?` = ${Number(c.aed).toLocaleString('en')} AED (30 days = one full monthly salary)`:''}</div>`:''}
     <div class="sm">Sick leave in the last ${SLR_SICK_WINDOW_MONTHS} months: ${slrNum(sickWin)} of ${SLR_SICK_FULL} fully paid days (per year after probation: ${SLR_SICK_FULL} days full pay, next 30 days half pay, next 45 days unpaid).${c.hasOpening?' Months up to the opening date ('+slrDMY(c.anchor)+') are from the reviewed records; later months are counted automatically from the daily staff attendance.':' Counted from the contract start date and the daily staff attendance.'}${c.note?' Note: '+slrEsc(c.note):''}</div>
     <div class="sg"><span>Prepared on ${slrDMY(today())}</span><span>Employee signature: ____________________</span><span>Management: ____________________</span></div>
   </div>`;
@@ -27432,10 +27445,11 @@ async function slrPrintAll(){
 }
 function slrPrintSummary(){
   const rows=window._slrRows||[]; if(!rows.length) return;
-  const h=['Employee','Branch','Start date used','Based on','Worked days','Completed years','Leave earned','Leave taken','Balance (days)','Balance (AED)','Next entitlement','Status','Note'];
+  const adm=curRole==='admin';
+  const h=['Employee','Branch','Start date used','Based on','Worked days','Completed years','Leave earned','Leave taken','Balance (days)','Balance (AED)','Next entitlement','Status','Note'].filter(x=>adm||x!=='Balance (AED)');
   slrPrintWindow('Annual leave summary',`<div class="rep"><div class="hd"><span class="lg"></span><div><h1>Annual leave - all current staff (as of ${slrDMY(today())})</h1>
     <div class="inf">Rule: 30 days for every completed 365 worked days from the start date. Unpaid absence delays the year; sick and approved leave do not.</div></div></div>
-    <table class="sum"><thead><tr>${h.map(x=>`<th>${x}</th>`).join('')}</tr></thead><tbody>${rows.map(r=>`<tr><td class="l"><b>${slrEsc(r.s.name)}</b></td><td class="l">${slrEsc(slrBranchName(r.s))}</td><td>${r.start||''}</td><td class="l">${slrEsc(r.basedOn)}</td><td>${slrNum(r.worked)}</td><td>${r.years}</td><td>${r.earned}</td><td>${slrNum(r.taken)}</td><td><b>${slrNum(r.balance)}</b></td><td>${r.aed||0}</td><td class="nw">${r.next||''}</td><td class="l nw">${slrEsc(r.status)}</td><td class="l">${slrEsc(r.note)}</td></tr>`).join('')}</tbody></table></div>`,true);
+    <table class="sum"><thead><tr>${h.map(x=>`<th>${x}</th>`).join('')}</tr></thead><tbody>${rows.map(r=>`<tr><td class="l"><b>${slrEsc(r.s.name)}</b></td><td class="l">${slrEsc(slrBranchName(r.s))}</td><td>${r.start||''}</td><td class="l">${slrEsc(r.basedOn)}</td><td>${slrNum(r.worked)}</td><td>${r.years}</td><td>${r.earned}</td><td>${slrNum(r.taken)}</td><td><b>${slrNum(r.balance)}</b></td>${adm?`<td>${r.aed||0}</td>`:''}<td class="nw">${r.next||''}</td><td class="l nw">${slrEsc(r.status)}</td><td class="l">${slrEsc(r.note)}</td></tr>`).join('')}</tbody></table></div>`,true);
 }
 
 // ── Alarm on the home page (admin only): who completed 365 worked days, and who is about to ──
@@ -28711,6 +28725,7 @@ function showSHTab(tab, staffId, btn){
 
 // ── LAD view toggle ──────────────────────────
 function ladShowView(view, btn){
+  if(curRole!=='admin') view='leave365';   // overview + monthly entry hold salary figures
   el('lad-view-overview').style.display = view==='overview' ? '' : 'none';
   el('lad-view-entry').style.display    = view==='entry'    ? '' : 'none';
   el('lad-view-overview-btn').style.background = view==='overview'?'#1e3a8a':'#fff';
@@ -28744,6 +28759,7 @@ function populateLADEntryStaff(){
 }
 
 async function ladLoadStaffEntry(){
+  if(curRole!=='admin') return;
   const staffId=el('lad-entry-staff')?.value;
   const body=el('lad-entry-body');
   const info=el('lad-entry-staff-info');
@@ -28965,6 +28981,7 @@ function ladCalcNet(mon){
 }
 
 async function ladSaveYear(staffId){
+  if(curRole!=='admin') return;
   const s=DB.staff.find(x=>String(x.id)===String(staffId));
   if(!s){alert('Staff not found');return;}
   const yr=_ladCurYear;
@@ -29700,6 +29717,7 @@ function populateLADBranchFilter(){
 }
 
 async function renderLeaveAttDashboard(){
+  if(curRole!=='admin') return;
   try{ await slrLoad(); }catch(e){}
   // Pre-load ALL salary history for current branch staff (to get accurate work day counts)
   const branchStaffIds = (DB.staff||[])
@@ -31071,7 +31089,7 @@ async function _lnSyncUp(){
   if(sent&&!fail){ try{ showToast(lang==='ar'?('✅ السلف اللي كانت على المتصفح ده بس اتحفظت على السيرفر ('+sent+')'):('✅ Loans kept only in this browser are now saved on the server ('+sent+')')); }catch(e){} }
 }
 async function lnLoad(force){
-  if(curRole!=='admin') return LN;
+  if(curRole!=='admin'&&curRole!=='manager') return LN;
   if(LN.loaded&&LN.ok&&!force) return LN;
   if(LN.loading) return LN.loading;
   LN.loading=(async()=>{
@@ -31082,7 +31100,7 @@ async function lnLoad(force){
       const rows={};
       (data||[]).forEach(r=>{ let d=r.data; if(typeof d==='string'){ try{ d=JSON.parse(d); }catch(e){ d=null; } } rows[String(r.staff_id)]=_lnNorm(d); });
       LN.rows=rows; LN.ok=true; LN.err='';
-      await _lnSyncUp();
+      if(curRole==='admin') await _lnSyncUp();                     // the manager only looks: nothing is sent or cached from her login
     }catch(e){ LN.ok=false; LN.err=(e&&e.message)||String(e); console.warn('staff_loans not available:',LN.err); }
     LN.loaded=true; LN.loading=null; return LN;
   })();
@@ -31091,9 +31109,11 @@ async function lnLoad(force){
 function getLoans(staffId){
   const sid=String(staffId);
   if(LN.loaded&&LN.ok) return _lnCopy(LN.rows[sid]);
+  if(curRole!=='admin') return [];
   return _lnLocalAll(sid);                                         // server not reached: what this browser holds
 }
 function saveLoans(staffId, loans){
+  if(curRole!=='admin') return;
   const sid=String(staffId); loans=_lnCopy(loans);
   LN.rows[sid]=loans;
   _lnLocalWrite(sid,loans);
@@ -31108,6 +31128,9 @@ function saveLoans(staffId, loans){
 function _lnStatusHtml(){
   const ar=lang==='ar', st=LN.state||((LN.loaded&&LN.ok)?'ok':'fail');
   const box=(bg,bd,c,t)=>`<div style="background:${bg};border:1.5px solid ${bd};color:${c};border-radius:9px;padding:6px 11px;font-size:.74rem;font-weight:700;margin-bottom:10px">${t}</div>`;
+  if(curRole!=='admin') return (LN.loaded&&LN.ok)
+    ? box('#eff6ff','#bfdbfe','#1e3a8a',ar?'👁️ عرض فقط — تسجيل السلف والأقساط من حساب الأدمن.':'👁️ View only — loans and installments are recorded from the admin login.')
+    : box('#fef2f2','#fecaca','#991b1b',ar?'⚠️ السيرفر مش واصل دلوقتي — جرّبي تاني بعد شوية.':'⚠️ The server cannot be reached now — try again in a moment.');
   if(st==='saving') return box('#eff6ff','#bfdbfe','#1e3a8a',ar?'⏳ جاري الحفظ على السيرفر...':'⏳ Saving to the server...');
   if(st==='ok') return box('#f0fdf4','#bbf7d0','#065f46',ar?'☁️ السلف محفوظة على السيرفر — هتلاقيها من أي جهاز.':'☁️ Loans are saved on the server — they show on every device.');
   return box('#fef2f2','#fecaca','#991b1b',ar?'⚠️ السيرفر مش واصل دلوقتي — المعروض هو نسخة المتصفح ده بس. أي تعديل هيتبعت للسيرفر لوحده أول ما يوصل.':'⚠️ The server cannot be reached now — this is this browser\'s copy only. Changes are sent to the server as soon as it answers.');
@@ -31115,7 +31138,7 @@ function _lnStatusHtml(){
 function _lnStatus(st){ LN.state=st; const e=document.getElementById('ln_status'); if(e) e.innerHTML=_lnStatusHtml(); }
 
 async function openLoanModal(staffId){
-  if(curRole!=='admin') return;
+  if(curRole!=='admin'&&curRole!=='manager') return;
   const s=DB.staff.find(x=>String(x.id)===String(staffId));
   if(!s) return;
   el('loan-modal-title').textContent='💳 Loans & Advances — '+(s.name||'');
@@ -31154,7 +31177,7 @@ function renderLoanModal(staffId){
       </div>
     </div>`:''}
 
-    <div style="background:#f8fafc;border-radius:10px;padding:12px;margin-bottom:14px;border:1.5px solid var(--border)">
+    ${curRole==='admin'?`<div style="background:#f8fafc;border-radius:10px;padding:12px;margin-bottom:14px;border:1.5px solid var(--border)">
       <div style="font-weight:800;color:#1e3a8a;margin-bottom:10px;font-size:.85rem">➕ New Loan / Salary Advance</div>
 
       <!-- Repayment type toggle -->
@@ -31211,7 +31234,7 @@ function renderLoanModal(staffId){
         style="background:#1e3a8a;color:#fff;border:none;border-radius:9px;padding:8px 20px;cursor:pointer;font-weight:800;font-size:.82rem">
         💾 Save Loan
       </button>
-    </div>
+    </div>`:''}
 
     <div id="ln_list">${renderLoanList(staffId)}</div>
   `;
@@ -31269,7 +31292,7 @@ function renderLoanList(staffId){
             <span style="background:${isActive?'#fef3c7':'#d1fae5'};color:${isActive?'#92400e':'#065f46'};border-radius:6px;padding:1px 9px;font-size:.68rem;font-weight:800;margin-right:5px">${isActive?'🔄 Active':'✅ Fully Paid'}</span>
           </div>
           <div style="display:flex;gap:5px;align-items:center">
-            ${isActive?`
+            ${isActive&&curRole==='admin'?`
               <button onclick="recordLoanPayment('${staffId}','${l.id}')"
                 style="background:#059669;color:#fff;border:none;border-radius:7px;padding:4px 11px;cursor:pointer;font-size:.73rem;font-weight:700">
                 💰 Pay Installment
@@ -31279,8 +31302,8 @@ function renderLoanList(staffId){
                 title="Settle full remaining balance (e.g. on termination)">
                 ⚡ Settle All
               </button>`:''}
-            <button onclick="deleteLoan('${staffId}','${l.id}')"
-              style="background:#f3f4f6;color:#6b7280;border:none;border-radius:7px;padding:4px 8px;cursor:pointer;font-size:.7rem">✕</button>
+            ${curRole==='admin'?`<button onclick="deleteLoan('${staffId}','${l.id}')"
+              style="background:#f3f4f6;color:#6b7280;border:none;border-radius:7px;padding:4px 8px;cursor:pointer;font-size:.7rem">✕</button>`:''}
           </div>
         </div>
         <!-- Progress bar -->
