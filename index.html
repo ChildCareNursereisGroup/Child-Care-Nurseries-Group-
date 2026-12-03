@@ -2434,7 +2434,7 @@ let ANTHROPIC_KEY = localStorage.getItem('anthropic_key') || '';
 // Bump this string on every future edit to index.html — checkForUpdate() compares it
 // against the live deployed file so an open tab can prompt for a refresh instead of
 // silently running stale code (open tabs on shared/manager devices never reload on their own).
-const APP_VERSION='2026-12-04-4';
+const APP_VERSION='2026-12-04-5';
 const SUPA_URL = 'https://gsosfpjknvoqltzusmsu.supabase.co';
 const SUPA_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imdzb3NmcGprbnZvcWx0enVzbXN1Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzE5MDA4MTQsImV4cCI6MjA4NzQ3NjgxNH0.d2h2mi7rxzgC4vYgPKiFdh5OCVJk_mHlQ1SVaiTVauM';
 const sb = supabase.createClient(SUPA_URL, SUPA_KEY, {auth:{persistSession:false, autoRefreshToken:true, detectSessionInUrl:false}});
@@ -2900,7 +2900,8 @@ async function loadFromSupa(bid, opts) {
         DB.attendance[d][String(x.child_id)]=x.status;
       });
     }
-    DB.expenses = (expensesRaw||[]).map(x=>{
+    // salary expenses are the owner's only (the database refuses them to every other login as well)
+    DB.expenses = (expensesRaw||[]).filter(x=>curRole==='admin'||x.category!=='salary').map(x=>{
       let extra={};try{extra=typeof x.extra==='string'?JSON.parse(x.extra||'{}'):(x.extra||{});}catch(err){}
       return{id:x.id,category:x.category||'',type:x.type||'',
         amount:Number(x.amount||0),vatType:x.vat_type||'معفى (0%)',vatAmount:Number(x.vat_amount||0),
@@ -2911,7 +2912,7 @@ async function loadFromSupa(bid, opts) {
         branchId:x.branch_id||'',createdAt:x.created_at||null,extra};
     });
     // Load ALL staff (unlimited)
-    const allStaff = await fetchAll(()=>sb.from('staff').select('*'));
+    const [allStaff] = await Promise.all([fetchAll(()=>sb.from('staff').select('*')), (_quiet&&PAY.ok)?null:payLoad()]);   // background refresh reuses the pay already read
     _villaCols.staff=!!(allStaff&&allStaff.length&&('villa' in allStaff[0]));
     DB.staff = (allStaff||[]).map(x=>({
       id:x.id, villa:x.villa||'', branchId:x.branch_id, workBranch:x.work_branch||null,
@@ -2924,9 +2925,9 @@ async function loadFromSupa(bid, opts) {
       passportExpire:x.passport_expire||'', idExpire:x.id_expire||'',
       labourExpire:x.labour_expire||'', speaExpire:x.spea_expire||'',
       healthCardExpire:x.health_card_expire||'',
-      basicSalary:Number(x.basic_salary||0)||Number(getStaffSalaryLocal(x.id).basic||0),
-      grossSalary:Number(x.gross_salary||0)||Number(getStaffSalaryLocal(x.id).gross||0),
-      transferCode:x.transfer_code||getStaffSalaryLocal(x.id).tcode||'',
+      basicSalary:payOf(x).basic,
+      grossSalary:payOf(x).gross,
+      transferCode:payOf(x).tcode,
       lastWorkingDay:x.last_working_day||getStaffSalaryLocal(x.id).lastDay||'',
       leavesTakenBefore:Number(x.leaves_taken_before||0),
       daysWorkedBefore:Number(x.days_worked_before||0),
@@ -11727,11 +11728,14 @@ function printAtt(){
   const w=window.open('','_blank');w.document.write(html);w.document.close();setTimeout(()=>w.print(),600);
 }
 
+// Expense categories this login may use: salaries are the owner's only
+function expCats(){ return curRole==='admin' ? EXP_CATS : EXP_CATS.filter(c=>c.k!=='salary'); }
 function renderECats(){
-  el('ecats').innerHTML=EXP_CATS.map(c=>`<button class="ecat ${c.k===expCat?'on':''}" onclick="pickExpCat('${c.k}')">${c.ic} ${typeof c.ar==='function'?c.ar():c.ar}</button>`).join('');
+  if(expCat==='salary'&&curRole!=='admin') expCat='bus';
+  el('ecats').innerHTML=expCats().map(c=>`<button class="ecat ${c.k===expCat?'on':''}" onclick="pickExpCat('${c.k}')">${c.ic} ${typeof c.ar==='function'?c.ar():c.ar}</button>`).join('');
   renderEForm();
 }
-function pickExpCat(k){expCat=k;renderECats();}
+function pickExpCat(k){ if(k==='salary'&&curRole!=='admin') k='other'; expCat=k;renderECats();}
 var expMode='quick';
 function setExpMode(m){ expMode=m; renderEForm(); }
 function renderEForm(){
@@ -11768,7 +11772,8 @@ function renderEForm(){
   });
 }
 function renderExpPills(){
-  const pills=[{k:'all',ar:lang==='ar'?'الكل':'All'},...EXP_CATS.map(c=>({k:c.k,ar:c.ic+' '+(typeof c.ar==='function'?c.ar():c.ar)}))];  el('epills').innerHTML=pills.map(p=>`<button class="btn bsm ${p.k===expFilt?'bp':'bg'}" onclick="setEF('${p.k}')">${p.ar}</button>`).join('');
+  if(expFilt==='salary'&&curRole!=='admin') expFilt='all';
+  const pills=[{k:'all',ar:lang==='ar'?'الكل':'All'},...expCats().map(c=>({k:c.k,ar:c.ic+' '+(typeof c.ar==='function'?c.ar():c.ar)}))];  el('epills').innerHTML=pills.map(p=>`<button class="btn bsm ${p.k===expFilt?'bp':'bg'}" onclick="setEF('${p.k}')">${p.ar}</button>`).join('');
 }
 function setEF(f){expFilt=f;renderExps();}
 function renderExps(){
@@ -11809,6 +11814,7 @@ function renderExps(){
     <div style="background:#fee2e2;border-radius:9px;padding:8px 12px;margin-bottom:9px;display:flex;gap:14px;flex-wrap:wrap;font-size:.8rem">
       <span>💸 إجمالي المصاريف: <b>${fmtNum(tot)} د.إ</b></span>
       <span>🧾 إجمالي الضريبة: <b style="color:var(--err)">${fmtNum(vatTot)} د.إ</b></span>
+      ${curRole!=='admin'?'<span style="color:#6b7280">🔒 الرواتب غير مشمولة — salaries not included</span>':''}
     </div>
   `+list.map(e=>{
     const cat=EXP_CATS.find(c=>c.k===e.category)||{ic:'📝',ar:e.type||''};
@@ -16774,9 +16780,47 @@ function expiryBadge(dateStr, label){
 function getStaffSalaryLocal(id){ try{return JSON.parse(localStorage.getItem('staff_sal_'+id)||'{}');}catch(e){return {};} }
 function setStaffSalaryLocal(id,d){ localStorage.setItem('staff_sal_'+id,JSON.stringify(d)); }
 
+// ── Staff pay (basic / gross / transfer code): the owner's only ────────────────────────────
+// It lives in its own table (staff_pay) that the database gives to the admin login alone. The staff
+// file table no longer carries it, so no other login can read a salary — on screen or behind it.
+const PAY={rows:{},ok:false};
+async function payLoad(){
+  if(curRole!=='admin'){ PAY.rows={}; PAY.ok=false; return; }
+  for(let i=0;i<2;i++){
+    try{
+      const {data,error}=await sb.from('staff_pay').select('staff_id,basic_salary,gross_salary,transfer_code');
+      if(error) throw error;
+      const m={}; (data||[]).forEach(r=>{ m[String(r.staff_id)]=r; });
+      PAY.rows=m; PAY.ok=true; return;
+    }catch(e){ console.warn('staff_pay load:',e&&e.message||e); }
+  }
+  // not read this time: the figures of the last good read (if any) stay
+  if(!PAY.ok){ try{ showToast('⚠️ المرتبات ما اتحملتش من السيرفر — اعملي تحديث للصفحة قبل أي شغل في الرواتب'); }catch(e){} }
+}
+function payOf(x){   // x = a row of the staff table
+  if(curRole!=='admin') return {basic:0,gross:0,tcode:''};
+  const l=getStaffSalaryLocal(x.id)||{};
+  const p=PAY.rows[String(x.id)]||x;   // no pay row yet → what the staff file still holds (nothing once the move is finished)
+  return {basic:Number(p.basic_salary||0)||Number(l.basic||0), gross:Number(p.gross_salary||0)||Number(l.gross||0), tcode:p.transfer_code||l.tcode||''};
+}
+// Saves the pay of one staff member (admin only). Returns '' when fine, or the reason it was not saved.
+async function paySave(staffId, pay, before){
+  if(curRole!=='admin') return '';
+  if(!PAY.ok) return 'pay figures were not loaded from the server, so the salary was NOT saved — reload the page and try again';
+  const sid=String(staffId), cur=PAY.rows[sid];
+  const eq=(b,g,t)=>Number(b||0)===pay.basic_salary&&Number(g||0)===pay.gross_salary&&String(t||'')===pay.transfer_code;
+  const has=!!(pay.basic_salary||pay.gross_salary||pay.transfer_code);
+  if(cur){ if(eq(cur.basic_salary,cur.gross_salary,cur.transfer_code)) return ''; }                       // nothing changed
+  else if(!has&&(!before||eq(before.basicSalary,before.grossSalary,before.transferCode))) return '';      // nothing to store
+  const {error}=await sb.from('staff_pay').upsert({staff_id:Number(staffId),basic_salary:pay.basic_salary,gross_salary:pay.gross_salary,transfer_code:pay.transfer_code,updated_at:new Date().toISOString()},{onConflict:'staff_id'});
+  if(error) return error.message||'error';
+  PAY.rows[sid]={staff_id:Number(staffId),...pay};
+  return '';
+}
+
 async function loadStaff(){
   // Load ALL staff
-  const {data} = await sb.from('staff').select('*');
+  const [{data}] = await Promise.all([sb.from('staff').select('*'), payLoad()]);
   _villaCols.staff=!!(data&&data.length&&('villa' in data[0]));
   DB.staff = (data||[]).map(x=>({
     id:x.id, villa:x.villa||'', branchId:x.branch_id, workBranch:x.work_branch||null,
@@ -16789,9 +16833,9 @@ async function loadStaff(){
     passportExpire:x.passport_expire||'', idExpire:x.id_expire||'',
     labourExpire:x.labour_expire||'', speaExpire:x.spea_expire||'',
     healthCardExpire:x.health_card_expire||'',
-    basicSalary:Number(x.basic_salary||0)||Number(getStaffSalaryLocal(x.id).basic||0),
-    grossSalary:Number(x.gross_salary||0)||Number(getStaffSalaryLocal(x.id).gross||0),
-    transferCode:x.transfer_code||getStaffSalaryLocal(x.id).tcode||'',
+    basicSalary:payOf(x).basic,
+    grossSalary:payOf(x).gross,
+    transferCode:payOf(x).tcode,
     lastWorkingDay:x.last_working_day||getStaffSalaryLocal(x.id).lastDay||'',
       leavesTakenBefore:Number(x.leaves_taken_before||0),
     daysWorkedBefore:Number(x.days_worked_before||0),
@@ -19804,9 +19848,13 @@ function getSelectedWorkDays(){
 async function saveStaff(id){
   const name = document.getElementById('sf_name')?.value?.trim();
   if(!name){ showAlert('staff-save-alert','⚠️ Name is required',true); return; }
-  // Salary fields are hidden from non-admin roles — never overwrite them from a form
-  // that doesn't show them, or a manager save would silently wipe the staff's pay to 0.
+  // Pay is not part of the staff file any more: it is saved apart, by the admin only (paySave).
   const existingStaff = id ? DB.staff.find(x=>String(x.id)===String(id)) : null;
+  const pay = curRole==='admin' ? {
+    basic_salary: Number(document.getElementById('sf_basic')?.value||0),
+    gross_salary: Number(document.getElementById('sf_gross')?.value||0),
+    transfer_code: document.getElementById('sf_tcode')?.value||'' } : null;
+  let newId=null;
   const row = {
     branch_id: document.getElementById('sf_branch')?.value||curBid,
     work_branch: document.getElementById('sf_work_branch')?.value||null,
@@ -19835,20 +19883,16 @@ async function saveStaff(id){
     shift_end: document.getElementById('sf_shift_end')?.value?.trim()||null,
     uses_bus: document.getElementById('sf_uses_bus')?.value==='true',
     bus_pickup_time: document.getElementById('sf_bus_pickup_time')?.value?.trim()||null,
-    basic_salary: curRole==='admin' ? Number(document.getElementById('sf_basic')?.value||0) : Number(existingStaff?.basicSalary||0),
-    gross_salary: curRole==='admin' ? Number(document.getElementById('sf_gross')?.value||0) : Number(existingStaff?.grossSalary||0),
-    transfer_code: curRole==='admin' ? (document.getElementById('sf_tcode')?.value||'') : (existingStaff?.transferCode||''),
     last_working_day: document.getElementById('sf_lastday')?.value||null,
     leaves_taken_before: Number(document.getElementById('sf_leaves_before')?.value||0),
     days_worked_before: Number(document.getElementById('sf_days_before')?.value||0),
   };
   if(_villaCols.staff&&document.getElementById('sf_villa')) row.villa=((row.work_branch||row.branch_id)===VILLA_BRANCH)?(document.getElementById('sf_villa').value||null):null;
-  // Always save salary fields to localStorage as backup (in case Supabase columns missing)
+  // Spare copy in this browser (admin: pay + last day; other logins: the last day only, pay untouched)
   if(id){
-    setStaffSalaryLocal(id,{
-      basic:row.basic_salary, gross:row.gross_salary,
-      tcode:row.transfer_code, lastDay:row.last_working_day||''
-    });
+    setStaffSalaryLocal(id, pay
+      ? {basic:pay.basic_salary, gross:pay.gross_salary, tcode:pay.transfer_code, lastDay:row.last_working_day||''}
+      : {...getStaffSalaryLocal(id), lastDay:row.last_working_day||''});
   }
   if(id){
     const debugMsg=`Saving: home_area="${row.home_area}" shift="${row.shift_start}-${row.shift_end}" uses_bus=${row.uses_bus}`;
@@ -19867,10 +19911,6 @@ async function saveStaff(id){
         home_area:row.home_area||null, shift_start:row.shift_start||null,
         shift_end:row.shift_end||null, uses_bus:row.uses_bus||false,
         bus_pickup_time:row.bus_pickup_time||null, bus_city:row.bus_city||null, bus_building:row.bus_building||null, bus_landmark:row.bus_landmark||null};
-      // Try adding salary fields one by one
-      if(row.basic_salary!==undefined) safeRow.basic_salary=row.basic_salary;
-      if(row.gross_salary!==undefined) safeRow.gross_salary=row.gross_salary;
-      if(row.transfer_code!==undefined) safeRow.transfer_code=row.transfer_code;
       if(row.last_working_day!==undefined) safeRow.last_working_day=row.last_working_day;
       const {error:uerr2} = await sb.from('staff').update(safeRow).eq('id',id);
       if(uerr2){ showAlert('staff-save-alert','❌ Error: '+uerr2.message,true); return; }
@@ -19884,13 +19924,26 @@ async function saveStaff(id){
       showAlert('staff-save-alert',`⚠️ موظف بهذا الاسم موجود بالفعل في فرع "${existBranch}". إذا كان نفس الشخص، استخدم خيار النقل بدلاً من الإضافة.`,true);
       return;
     }
-    const {error:ierr} = await sb.from('staff').insert(row);
+    const {data:ins,error:ierr} = await sb.from('staff').insert(row).select('id');
+    newId = ins&&ins[0] ? ins[0].id : null;
     if(ierr){
       const safeRow={branch_id:row.branch_id,name:row.name,position:row.position,
         nationality:row.nationality,dob:row.dob,contact:row.contact,email:row.email,
         address:row.address,notes:row.notes};
-      const {error:ierr2} = await sb.from('staff').insert(safeRow);
+      const {data:ins2,error:ierr2} = await sb.from('staff').insert(safeRow).select('id');
       if(ierr2){ showAlert('staff-save-alert','❌ Error: '+ierr2.message,true); return; }
+      newId = ins2&&ins2[0] ? ins2[0].id : null;
+    }
+  }
+  if(pay){
+    const sid=id||newId;
+    const perr = sid ? await paySave(sid,pay,existingStaff)
+      : ((pay.basic_salary||pay.gross_salary||pay.transfer_code)?'the new staff member was saved, the salary was not — open the file again and enter it':'');
+    if(perr){
+      if(sid) setStaffSalaryLocal(sid,{basic:pay.basic_salary,gross:pay.gross_salary,tcode:pay.transfer_code,lastDay:row.last_working_day||''});
+      await loadStaff(); renderStaff(); renderStaffAlerts();
+      const a=el('staff-save-alert'); if(a) a.innerHTML='<div class="alert aerr">⚠️ الملف اتحفظ، لكن المرتب ما اتحفظش — File saved, salary NOT saved: '+perr+'</div>';
+      return;
     }
   }
   showAlert('staff-save-alert','✅ Saved!',false);
@@ -20440,7 +20493,7 @@ function displayScanResult(data, isReceipt, file){
           <div class="fg"><label>Total (AED)</label><input type="number" id="sc_invtotal" value="${data.totalAmount||0}"></div>
           <div class="fg"><label>Category</label>
             <select id="sc_cat">
-              ${EXP_CATS.map(c=>`<option value="${c.k}" ${data.category===c.k?'selected':''}>${c.ic} ${typeof c.ar==='function'?c.ar():c.ar}</option>`).join('')}
+              ${expCats().map(c=>`<option value="${c.k}" ${data.category===c.k?'selected':''}>${c.ic} ${typeof c.ar==='function'?c.ar():c.ar}</option>`).join('')}
             </select>
           </div>
           <div class="fg"><label>Description / Reason</label><input id="sc_desc" value="${data.description||''}"></div>
@@ -21764,6 +21817,11 @@ async function confirmImportExpenses(rows){
       }
 
       if(!dateStr) continue;
+      if(cat==='salary'&&curRole!=='admin'){   // salaries are entered by the owner only
+        skipped++;
+        window._skippedExpRows.push({cat,dateStr,amt,supplier,reason,invoiceNo,subType,cause:'Salaries are entered by the admin only'});
+        continue;
+      }
 
       const r={
         branch_id: branchId,
@@ -23436,7 +23494,7 @@ function openExpReportModal(){
   // Populate categories
   const sel = el('exp-rep-cat');
   sel.innerHTML = '<option value="all">📋 All Categories — كل البنود</option>' +
-    EXP_CATS.map(c=>`<option value="${c.k}">${c.ic} ${typeof c.ar==='function'?c.ar():c.ar}</option>`).join('');
+    expCats().map(c=>`<option value="${c.k}">${c.ic} ${typeof c.ar==='function'?c.ar():c.ar}</option>`).join('');
   if(expFilt !== 'all') sel.value = expFilt;
   // Populate branches
   const bsel = el('exp-rep-branch');
