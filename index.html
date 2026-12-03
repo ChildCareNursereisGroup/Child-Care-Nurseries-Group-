@@ -2434,7 +2434,7 @@ let ANTHROPIC_KEY = localStorage.getItem('anthropic_key') || '';
 // Bump this string on every future edit to index.html — checkForUpdate() compares it
 // against the live deployed file so an open tab can prompt for a refresh instead of
 // silently running stale code (open tabs on shared/manager devices never reload on their own).
-const APP_VERSION='2026-12-04-5';
+const APP_VERSION='2026-12-04-6';
 const SUPA_URL = 'https://gsosfpjknvoqltzusmsu.supabase.co';
 const SUPA_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imdzb3NmcGprbnZvcWx0enVzbXN1Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzE5MDA4MTQsImV4cCI6MjA4NzQ3NjgxNH0.d2h2mi7rxzgC4vYgPKiFdh5OCVJk_mHlQ1SVaiTVauM';
 const sb = supabase.createClient(SUPA_URL, SUPA_KEY, {auth:{persistSession:false, autoRefreshToken:true, detectSessionInUrl:false}});
@@ -26548,54 +26548,10 @@ async function savePayrollDetail(staffId, mon){
   const idx=hist.findIndex(r=>r.month===mon);
   if(idx>=0) hist[idx]=entry; else hist.push(entry);
 
-  // ── Auto-sync to Expenses ───────────────────────────
-  // Use last day of salary month as expense date
-  const expDate = `${yr}-${String(mo).padStart(2,'0')}-${String(daysInMonth).padStart(2,'0')}`;
-  const monLabel = new Date(yr, mo-1, 1).toLocaleDateString('en-AE',{month:'long',year:'numeric'});
-  // Check if a salary expense already exists for this staff+month to avoid duplicates
-  // First check DB cache, then query Supabase for old records without staff_id
-  let existingExp = DB.expenses.find(e=>
-    e.branch_id===curBid && e.category==='salary' &&
-    (e.extra?.['__staff_id__']===String(staffId)) &&
-    (e.subType||e.sub_type||'')===mon
-  );
-  if(!existingExp){
-    // Also check by supplier_name + month for old records
-    const {data:dbExp} = await sb.from('expenses').select('id')
-      .eq('branch_id',curBid).eq('category','salary').eq('sub_type',mon)
-      .or(`supplier_name.eq.${s.name},extra->>__staff_id__.eq.${String(staffId)}`)
-      .limit(1);
-    if(dbExp?.length) existingExp = {id: dbExp[0].id};
-  }
-  const expRow = {
-    branch_id: curBid,
-    category: 'salary',
-    type: 'Staff Salaries',
-    amount: Math.round(net),
-    vat_type: 'معفى (0%)',
-    vat_amount: 0,
-    total_amount: Math.round(net),
-    date: expDate,
-    note: `${monLabel} — ${s.name}`,
-    sub_type: mon,
-    supplier_name: s.name,
-    tax_number: '',
-    extra: {
-      'Employee Name': s.name,
-      'Job Title': s.position||'',
-      '__staff_id__': String(staffId),
-      '__month__': mon,
-    }
-  };
-  if(existingExp?.id){
-    await sb.from('expenses').update(expRow).eq('id', existingExp.id);
-  } else {
-    await sb.from('expenses').insert(expRow);
-  }
-  await loadFromSupa(curBid); // refresh expenses cache
-  // ────────────────────────────────────────────────────
+  // Salaries are NOT copied to the expenses table (owner's rule 2026-12-04): she enters salary
+  // expenses herself — the cash part on its own, the rest from MOHRE.
 
-  showAlert('pd-alert','✅ تم حفظ الراتب وتسجيله في المصاريف تلقائياً!',false);
+  showAlert('pd-alert','✅ تم حفظ الراتب (مابيتسجلش في المصاريف)',false);
   setTimeout(()=>{ el('payroll-detail-modal').classList.remove('on'); renderPayroll(); },900);
 }
 async function debugSalaryHistory(){
@@ -26858,16 +26814,7 @@ async function savePastAtt(){
     await saveSalaryHistory(staffId,hist);
     await upsertSalaryHistoryEntry(staffId,salEntry);
 
-    // 3. Auto expense
-    const monLabel=new Date(yr,mo-1,1).toLocaleDateString('ar-AE',{month:'long',year:'numeric'});
-    const expRow={branch_id:s.branchId||curBid,category:'salary',type:'Staff Salaries',
-      amount:net,vat_type:'معفى (0%)',vat_amount:0,total_amount:net,
-      date:lastDay,note:`${monLabel} — ${s.name}`,sub_type:mon,supplier_name:s.name,
-      extra:{'Employee Name':s.name,'Job Title':s.position||'','__staff_id__':staffId,'__month__':mon}};
-    const {data:ex}=await sb.from('expenses').select('id')
-      .eq('branch_id',s.branchId||curBid).eq('category','salary').eq('sub_type',mon).eq('supplier_name',s.name).limit(1);
-    if(ex?.length) await sb.from('expenses').update(expRow).eq('id',ex[0].id);
-    else await sb.from('expenses').insert(expRow);
+    // 3. no expense row: Salaries are NOT copied to the expenses table (owner's rule 2026-12-04): she enters salary expenses herself — the cash part on its own, the rest from MOHRE.
     saved++;
   }
 
@@ -26877,7 +26824,7 @@ async function savePastAtt(){
     ? `<div style="background:#fee2e2;border-radius:9px;padding:10px;color:#dc2626">⚠️ حُفظ ${saved} موظف، فشل ${errors}</div>`
     : `<div style="background:#d1fae5;border-radius:9px;padding:12px 14px;color:#065f46;font-weight:700">
         ✅ تم حفظ ${saved} موظف بنجاح!<br>
-        <span style="font-size:.8rem;font-weight:400">• الغياب محفوظ في كشف الحضور<br>• الرواتب محفوظة في الهيستوري<br>• المصاريف نزلت تلقائياً ✓</span>
+        <span style="font-size:.8rem;font-weight:400">• الغياب محفوظ في كشف الحضور<br>• الرواتب محفوظة في الهيستوري<br>• مصروف الرواتب بيتسجل بإيدك (مش تلقائي)</span>
       </div>`;
 }
 async function calcPayrollFromAtt(){
@@ -27052,26 +26999,8 @@ async function savePayrollFromCalc(staffId, mon, presentDays, absentDays, netSal
   else hist.push(entry);
   await saveSalaryHistory(staffId, hist);
   await upsertSalaryHistoryEntry(staffId, entry);
-  // Auto-create expense
-  const [yr,mo2] = mon.split('-').map(Number);
-  const daysInMonth = new Date(yr,mo2,0).getDate();
-  const lastDay = `${mon}-${String(daysInMonth).padStart(2,'0')}`;
-  const monLabel = new Date(yr,mo2-1,1).toLocaleDateString('ar-AE',{month:'long',year:'numeric'});
-  const expRow = {
-    branch_id: s.branchId||curBid,
-    category:'salary', type:'Staff Salaries',
-    amount: Math.round(netSalary), vat_type:'معفى (0%)', vat_amount:0,
-    total_amount: Math.round(netSalary),
-    date: lastDay,
-    note: `${monLabel} — ${s.name}`,
-    sub_type: mon, supplier_name: s.name,
-    extra:{'Employee Name':s.name,'Job Title':s.position||'','__staff_id__':String(staffId),'__month__':mon}
-  };
-  const {data:existExp} = await sb.from('expenses').select('id')
-    .eq('branch_id',s.branchId||curBid).eq('category','salary')
-    .eq('sub_type',mon).eq('supplier_name',s.name).limit(1);
-  if(existExp?.length) await sb.from('expenses').update(expRow).eq('id',existExp[0].id);
-  else await sb.from('expenses').insert(expRow);
+  // Salaries are NOT copied to the expenses table (owner's rule 2026-12-04): she enters salary
+  // expenses herself — the cash part on its own, the rest from MOHRE.
   await loadFromSupa(curBid);
   // Visual feedback
   event.target.textContent='✅ تم';
