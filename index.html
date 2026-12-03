@@ -284,6 +284,7 @@ main{padding:12px;max-width:960px;margin:0 auto}
     <button class="btn bg bsm" onclick="downloadChildTemplate()">📋 Template</button>
     <button class="btn bsm" style="background:#7c3aed;color:#fff;border:none;padding:6px 12px;border-radius:9px;cursor:pointer;font-size:.79rem;font-weight:700" onclick="printClassCards()">🪪 Print Class Cards</button>
     <button class="btn bsm" style="background:#0d9488;color:#fff;border:none;padding:6px 12px;border-radius:9px;cursor:pointer;font-size:.79rem;font-weight:700" onclick="openAttendanceRegisterDialog()">🗓️ كشف غياب الفصول</button>
+    <button class="btn bsm" style="background:#0f766e;color:#fff;border:none;padding:6px 12px;border-radius:9px;cursor:pointer;font-size:.79rem;font-weight:700" onclick="csOpenDialog()">👩‍🏫 مدرّسات الفصول</button>
     <button class="btn bsm" style="background:#d97706;color:#fff;border:none;padding:6px 12px;border-radius:9px;cursor:pointer;font-size:.79rem;font-weight:700" onclick="openAutoAssignClasses()">🎓 Auto Assign Classes</button>
   </div>
   <div style="background:#f0f9ff;border:1.5px solid #bae6fd;border-radius:9px;padding:8px 12px;margin-bottom:8px;font-size:.8rem;color:#0369a1;font-weight:700">
@@ -2433,7 +2434,7 @@ let ANTHROPIC_KEY = localStorage.getItem('anthropic_key') || '';
 // Bump this string on every future edit to index.html — checkForUpdate() compares it
 // against the live deployed file so an open tab can prompt for a refresh instead of
 // silently running stale code (open tabs on shared/manager devices never reload on their own).
-const APP_VERSION='2026-12-03-1';
+const APP_VERSION='2026-12-03-2';
 const SUPA_URL = 'https://gsosfpjknvoqltzusmsu.supabase.co';
 const SUPA_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imdzb3NmcGprbnZvcWx0enVzbXN1Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzE5MDA4MTQsImV4cCI6MjA4NzQ3NjgxNH0.d2h2mi7rxzgC4vYgPKiFdh5OCVJk_mHlQ1SVaiTVauM';
 const sb = supabase.createClient(SUPA_URL, SUPA_KEY, {auth:{persistSession:false, autoRefreshToken:true, detectSessionInUrl:false}});
@@ -3906,6 +3907,275 @@ function renderDashboard(){
 }
 
 // ═══════════════════════════════════════════════════════════════════
+//  CLASS STAFF — teacher + assistant of each class, manager of the branch / villa
+// ═══════════════════════════════════════════════════════════════════
+// Kept in the database table class_staff: one row per branch, staff ids only (no names live in
+// this file). Every change carries the month it starts from, so earlier months keep who was in
+// charge then. Used by the attendance register, the weekly attendance screen and — for the
+// owner only — the staff bonus (count of children + amount by her schedule).
+const CS={loaded:false,loading:null,ok:true,err:'',rows:{}};
+function csNorm(d){
+  const p=(d&&Array.isArray(d.periods))?d.periods:[];
+  return {periods:p.filter(x=>x&&/^\d{4}-\d{2}$/.test(String(x.from||''))).map(x=>({from:x.from,mgr:x.mgr||{},cls:x.cls||{}})).sort((a,b)=>a.from.localeCompare(b.from))};
+}
+async function csLoad(force){
+  if(CS.loaded&&!force) return CS;
+  if(CS.loading) return CS.loading;
+  CS.loading=(async()=>{
+    try{
+      const {data,error}=await sb.from('class_staff').select('branch_id,data');
+      if(error) throw error;
+      const rows={};
+      (data||[]).forEach(r=>{ let d=r.data; if(typeof d==='string'){ try{ d=JSON.parse(d); }catch(e){ d=null; } } rows[r.branch_id]=csNorm(d); });
+      CS.rows=rows; CS.ok=true; CS.err='';
+    }catch(e){ CS.ok=false; CS.err=(e&&e.message)||String(e); console.warn('class_staff not available:',CS.err); }
+    CS.loaded=true; CS.loading=null; return CS;
+  })();
+  return CS.loading;
+}
+// who was in charge in a given month = the latest change that started on or before it
+function csPeriod(bid,mon){ const d=CS.rows[bid]; if(!d) return null; let p=null; d.periods.forEach(x=>{ if(x.from<=mon) p=x; }); return p; }
+function csStaffName(id){ if(id==null||id==='') return ''; const s=(DB.staff||[]).find(x=>String(x.id)===String(id)); return s?String(s.name||'').trim():''; }
+function csFor(cls,mon,bid){
+  const p=csPeriod(bid||curBid,mon||_mpCurMon()); const x=p&&p.cls?p.cls[String(cls||'').trim()]:null;
+  return {t:x?csStaffName(x.t):'',a:x?csStaffName(x.a):''};
+}
+// small line next to a class title on the weekly attendance screen
+function csHead(cls){
+  const x=csFor(cls); if(!x.t&&!x.a) return '';
+  return ` <span style="font-weight:600;font-size:.72rem;opacity:.95">— ${x.t?'👩‍🏫 '+_mpEsc(x.t):''}${x.t&&x.a?' · ':''}${x.a?'🤝 '+_mpEsc(x.a):''}</span>`;
+}
+function csBranchStaff(){
+  const seen=new Set(), t=today();
+  return (DB.staff||[]).filter(s=>{
+    if(String(s.workBranch||s.branchId||'')!==String(curBid)) return false;
+    if(s.lastWorkingDay&&s.lastWorkingDay<t) return false;
+    const k=String(s.id); if(!s.id||seen.has(k)) return false; seen.add(k); return true;
+  }).sort((a,b)=>String(a.name||'').localeCompare(String(b.name||'')));
+}
+function csClassVilla(cls){ if(!villasOn()) return ''; const c=(DB.children||[]).find(x=>String(x.className||'').trim()===cls&&!x.leaveDate)||(DB.children||[]).find(x=>String(x.className||'').trim()===cls); return c?kidVilla(c):''; }
+function csClasses(extra){
+  const m=new Map();
+  (DB.children||[]).forEach(c=>{ const k=String(c.className||'').trim(); if(!k) return; const o=m.get(k)||{name:k,n:0}; if(!c.leaveDate) o.n++; m.set(k,o); });
+  (extra||[]).forEach(k=>{ if(k&&!m.has(k)) m.set(k,{name:k,n:0,mapped:true}); });
+  let list=[...m.values()].filter(o=>o.n>0||o.mapped);
+  list.forEach(o=>{ o.villa=csClassVilla(o.name); });
+  if(villaActive()) list=list.filter(o=>!o.villa||o.villa===curVilla);
+  return list.sort((a,b)=>(a.villa||'').localeCompare(b.villa||'')||a.name.localeCompare(b.name,'en'));
+}
+function csMgrKeys(){ return villasOn()?(villaActive()?[curVilla]:['1','2']):['all']; }
+async function csOpenDialog(){
+  const ar=lang==='ar', admin=curRole==='admin';
+  await csLoad(true);
+  const has=!!(CS.rows[curBid]&&CS.rows[curBid].periods.length);
+  const from=has?_mpCurMon():(_mpAcadY1()+'-09');
+  const inp="font-family:'Tajawal',sans-serif;font-size:.84rem;padding:6px 9px;border:1.5px solid #cbd5e1;border-radius:9px;background:#fff";
+  const body=(!CS.ok?`<div style="background:#fef2f2;border:1.5px solid #fecaca;border-radius:11px;padding:10px 12px;font-size:.8rem;font-weight:700;color:#991b1b;margin-bottom:10px">${ar
+      ?'الجزء ده محتاج خطوة واحدة في قاعدة البيانات (مرة واحدة بس) قبل ما يحفظ. بلّغي Claude علشان يجهزها معاكي.'
+      :'This screen needs a one-time database step before it can save.'}</div>`:'')
+    +(admin?`<div style="display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end;margin-bottom:10px">
+      <div><span style="font-size:.76rem;font-weight:800;color:#334155;display:block;margin-bottom:3px">${ar?'التعديل ساري من شهر':'Applies from month'}</span><input type="month" id="cs-from" value="${from}" onchange="csRenderDialog()" style="${inp}"></div>
+      <div style="font-size:.74rem;color:#64748b;flex:1 1 260px;line-height:1.6">${ar
+        ?'الشهور اللي قبل الشهر ده بتفضل زي ما كانت (علشان مكافأة الشهور اللي فاتت ما تتغيرش لو مدرّسة اتنقلت).'
+        :'Months before this one stay as they were, so past bonuses do not change when a teacher moves.'}</div>
+    </div>`:'')
+    +`<div id="cs-body"></div>`
+    +(admin?`<div style="margin-top:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+      <button id="cs-save" onclick="csSave()" ${CS.ok?'':'disabled'} style="background:#0f766e;color:#fff;border:none;border-radius:10px;padding:9px 22px;cursor:pointer;font-family:inherit;font-weight:900;font-size:.88rem;${CS.ok?'':'opacity:.5'}">💾 ${ar?'حفظ':'Save'}</button>
+      <span id="cs-msg" style="font-size:.8rem;font-weight:700"></span></div>`:'');
+  _mpOverlay('cs-ov','#0f766e','👩‍🏫 '+(ar?'مدرّسات الفصول':'Class Teachers')+' — '+_mpEsc(villaActive()?_mpScopeName(curVilla):tBN(CB())),body,'none');
+  csRenderDialog();
+}
+function csRenderDialog(){
+  const box=document.getElementById('cs-body'); if(!box) return;
+  const ar=lang==='ar', admin=curRole==='admin';
+  const fromEl=document.getElementById('cs-from');
+  const from=(admin&&fromEl&&/^\d{4}-\d{2}$/.test(fromEl.value))?fromEl.value:_mpCurMon();
+  const p=csPeriod(curBid,from)||{from,mgr:{},cls:{}};
+  const staff=csBranchStaff();
+  const td='padding:6px 8px;border-bottom:1px solid #e5e7eb;';
+  const sel=(key,val)=>{
+    if(!admin) return `<b>${_mpEsc(csStaffName(val))||'<span style="color:#9ca3af">—</span>'}</b>`;
+    const list=staff.slice(); if(val!=null&&val!==''&&!list.some(s=>String(s.id)===String(val))) list.push({id:val,name:csStaffName(val)||('#'+val),position:''});
+    return `<select class="cs-sel" data-k="${_mpEsc(key)}" style="font-family:'Tajawal',sans-serif;font-size:.82rem;padding:5px 7px;border:1.5px solid #cbd5e1;border-radius:8px;background:#fff;max-width:100%;min-width:170px"><option value="">—</option>${list.map(s=>`<option value="${_mpEsc(s.id)}" ${String(s.id)===String(val)?'selected':''}>${_mpEsc(s.name)}${s.position?' — '+_mpEsc(s.position):''}</option>`).join('')}</select>`;
+  };
+  const mgrRows=csMgrKeys().map(k=>`<tr style="background:#f0fdfa"><td style="${td}font-weight:900;color:#0f766e" colspan="2">👩‍💼 ${k==='all'?(ar?'مديرة الفرع':'Branch manager'):_mpEsc((ar?'مديرة ':'Manager — ')+(ar?VILLAS[k].ar:VILLAS[k].en)+' · '+VILLAS[k].short)}</td><td style="${td}" colspan="2">${sel('m|'+k,p.mgr?p.mgr[k]:'')}</td></tr>`).join('');
+  const classes=csClasses(Object.keys(p.cls||{}));
+  const clsRows=classes.map(o=>{ const x=(p.cls||{})[o.name]||{}; const V=o.villa?VILLAS[o.villa]:null;
+    return `<tr><td style="${td}font-weight:900">🎓 ${_mpEsc(o.name)}${V?` <span style="font-size:.66rem;font-weight:700;color:${V.c}">${_mpEsc(V.short)}</span>`:''}</td><td style="${td}text-align:center;color:#64748b">${o.n}</td><td style="${td}">${sel('t|'+o.name,x.t)}</td><td style="${td}">${sel('a|'+o.name,x.a)}</td></tr>`; }).join('');
+  const others=(CS.rows[curBid]?CS.rows[curBid].periods:[]).map(x=>x.from);
+  box.innerHTML=(admin&&others.length?`<div style="font-size:.74rem;color:#475569;margin-bottom:8px">📅 ${ar?'تعديلات محفوظة ساريّة من':'Saved changes start from'}: <b dir="ltr">${others.map(_mpEsc).join(' · ')}</b>${p.from&&p.from!==from&&others.includes(p.from)?` — ${ar?'المعروض دلوقتي هو اللي ساري من':'showing the one from'} <b dir="ltr">${_mpEsc(p.from)}</b>`:''}</div>`:'')
+    +`<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:.82rem">
+      <thead><tr style="background:#f8fafc"><th style="${td}text-align:right">${ar?'الفصل':'Class'}</th><th style="${td}text-align:center">${ar?'الأطفال':'Children'}</th><th style="${td}text-align:right">👩‍🏫 ${ar?'المدرّسة':'Teacher'}</th><th style="${td}text-align:right">🤝 ${ar?'المساعدة':'Assistant'}</th></tr></thead>
+      <tbody>${mgrRows}${clsRows||`<tr><td colspan="4" style="${td}color:#9ca3af;text-align:center">${ar?'لا توجد فصول':'No classes'}</td></tr>`}</tbody></table></div>`;
+}
+async function csSave(){
+  if(curRole!=='admin') return;
+  const ar=lang==='ar';
+  const msg=document.getElementById('cs-msg'), btn=document.getElementById('cs-save');
+  const say=(t,bad)=>{ if(msg){ msg.textContent=t; msg.style.color=bad?'#b91c1c':'#047857'; } };
+  const from=(document.getElementById('cs-from')||{}).value||'';
+  if(!/^\d{4}-\d{2}$/.test(from)){ say(ar?'اختاري الشهر اللي التعديل ساري منه':'Pick the month the change starts from',true); return; }
+  // read what is on screen first, then take a fresh copy of what is saved, then merge
+  const picks=[...document.querySelectorAll('#cs-body .cs-sel')].map(s=>({k:s.dataset.k,v:s.value}));
+  if(btn) btn.disabled=true; say(ar?'⏳ جاري الحفظ...':'⏳ Saving...');
+  try{
+    await csLoad(true);
+    if(!CS.ok) throw new Error(CS.err||'class_staff');
+    const cur=CS.rows[curBid]||{periods:[]};
+    const base=csPeriod(curBid,from);
+    const np={from,mgr:Object.assign({},base?base.mgr:{}),cls:JSON.parse(JSON.stringify(base?base.cls:{}))};
+    picks.forEach(({k,v})=>{
+      const i=k.indexOf('|'), kind=k.slice(0,i), name=k.slice(i+1);
+      if(kind==='m'){ if(v) np.mgr[name]=v; else delete np.mgr[name]; }
+      else { const o=np.cls[name]||{}; if(v) o[kind]=v; else delete o[kind]; if(o.t||o.a) np.cls[name]=o; else delete np.cls[name]; }
+    });
+    const periods=cur.periods.filter(x=>x.from!==from).concat([np]).sort((a,b)=>a.from.localeCompare(b.from));
+    const {error}=await sb.from('class_staff').upsert({branch_id:curBid,data:{v:1,periods},updated_at:new Date().toISOString()},{onConflict:'branch_id'});
+    if(error) throw error;
+    CS.rows[curBid]={periods};
+    say(ar?'✅ تم الحفظ':'✅ Saved');
+    csRenderDialog();
+  }catch(e){ say((ar?'❌ الحفظ فشل: ':'❌ Save failed: ')+((e&&e.message)||e),true); }
+  if(btn) btn.disabled=false;
+}
+
+// ── Staff bonus (owner only): what each staff member is in charge of, month by month ──
+function csRoleOf(bid,staffId,mon){
+  const p=csPeriod(bid,mon); if(!p) return null;
+  const id=String(staffId);
+  const mgr=Object.keys(p.mgr||{}).filter(k=>String(p.mgr[k])===id);
+  const t=[],a=[];
+  Object.keys(p.cls||{}).forEach(c=>{ const x=p.cls[c]||{}; if(String(x.t)===id) t.push(c); else if(String(x.a)===id) a.push(c); });
+  if(!mgr.length&&!t.length&&!a.length) return null;
+  return {mgr,t,a};
+}
+// {kind:'manager'|'teacher'|'assistant', n, amt, cls, place} for one staff member in one month, or null
+function csStaffMonth(idx,bid,staffId,mon){
+  const r=csRoleOf(bid,staffId,mon); if(!r) return null;
+  const b=BRANCHES.find(x=>x.id===bid)||CB(); const bn=b?b.en:'';
+  const vName=v=>VILLAS[v]?VILLAS[v].en+' · '+VILLAS[v].short:'';
+  if(r.mgr.length){
+    const scopes=r.mgr.includes('all')?['all']:r.mgr.slice().sort();
+    const n=scopes.reduce((s,sc)=>s+mpBonusKids(idx,mon,sc,[]).length,0);
+    return {kind:'manager',n,amt:mpBonusAmount('manager',n),cls:'All classes',place:bn+(scopes[0]==='all'?'':' — '+scopes.map(vName).join(' + '))};
+  }
+  const classes=r.t.concat(r.a).sort((x,y)=>x.localeCompare(y,'en'));
+  const n=mpBonusKids(idx,mon,'all',classes).length;
+  const vs=[...new Set(classes.map(csClassVilla).filter(Boolean))];
+  return {kind:r.t.length?'teacher':'assistant',n,amt:mpBonusAmount('teacher',n),cls:classes.join(' + '),place:bn+(vs.length===1?' — '+vName(vs[0]):'')};
+}
+function csKindName(k){ const ar=lang==='ar'; return k==='manager'?(ar?'مديرة':'Manager'):k==='teacher'?(ar?'مدرّسة':'Teacher'):(ar?'مساعدة':'Assistant'); }
+// months of a school year that can be counted: from January 2026, up to the running month
+function csYearRows(idx,bid,staffId,y1){
+  const cur=_mpCurMon();
+  return _mpAcadMonths(y1).map(mon=>{
+    if(mon>cur) return {mon,state:'future'};
+    if(mon<'2026-01') return {mon,state:'old'};
+    const m=csStaffMonth(idx,bid,staffId,mon);
+    return m?Object.assign({mon,state:mon===cur?'open':'done'},m):{mon,state:'none'};
+  });
+}
+// the branches where this staff member is written on a class or as a manager
+function csStaffBranches(staffId){
+  const id=String(staffId), out=[];
+  Object.keys(CS.rows).forEach(bid=>{ if(CS.rows[bid].periods.some(p=>Object.values(p.mgr||{}).some(v=>String(v)===id)||Object.values(p.cls||{}).some(x=>String(x.t)===id||String(x.a)===id))) out.push(bid); });
+  return out;
+}
+async function csOpenStaffBonus(staffId,y1){
+  if(curRole!=='admin') return;
+  const ar=lang==='ar';
+  await csLoad();
+  const s=(DB.staff||[]).find(x=>String(x.id)===String(staffId)); if(!s) return;
+  y1=Number(y1)||_mpAcadY1();
+  const td='padding:6px 9px;border-bottom:1px solid #e5e7eb;';
+  const where=csStaffBranches(staffId);
+  let h='';
+  if(!CS.ok) h=`<div style="padding:14px;color:#991b1b;font-weight:700;font-size:.84rem">${ar?'جدول "مدرّسات الفصول" لسه مش جاهز في قاعدة البيانات.':'The class-staff table is not ready in the database yet.'}</div>`;
+  else if(!where.includes(curBid)){
+    const names=where.map(b=>{ const x=BRANCHES.find(y=>y.id===b); return x?tBN(x):b; });
+    h=`<div style="padding:14px;font-size:.86rem;line-height:1.9;color:#334155">${where.length
+      ?(ar?`الموظفة دي مسجّلة على فصول في: <b>${_mpEsc(names.join('، '))}</b>.<br>افتحي الفرع ده الأول وبعدين افتحي مكافأتها (الأرقام بتتحسب من إيصالات الفرع المفتوح).`:`This staff member is assigned in: <b>${_mpEsc(names.join(', '))}</b>. Open that branch first — the numbers are counted from the open branch's receipts.`)
+      :(ar?`الموظفة دي لسه مش مكتوبة على أي فصل ولا كمديرة.<br>اكتبيها من: <b>الأطفال ← 👩‍🏫 مدرّسات الفصول</b>.`:'This staff member is not written on any class or as a manager yet. Set it in: <b>Children → Class Teachers</b>.')}</div>`;
+  } else {
+    const rows=csYearRows(mpIndex(),curBid,staffId,y1);
+    const EN=['January','February','March','April','May','June','July','August','September','October','November','December'];
+    const AR=['يناير','فبراير','مارس','أبريل','مايو','يونيو','يوليو','أغسطس','سبتمبر','أكتوبر','نوفمبر','ديسمبر'];
+    let sum=0, any=false;
+    const body=rows.map(r=>{
+      const name=(ar?AR:EN)[Number(r.mon.slice(5,7))-1]+' '+r.mon.slice(0,4);
+      if(r.state==='future') return `<tr style="color:#cbd5e1"><td style="${td}">${name}</td><td style="${td}" colspan="4">—</td></tr>`;
+      if(r.state==='old') return `<tr style="color:#94a3b8"><td style="${td}">${name}</td><td style="${td}" colspan="4">${ar?'قبل يناير 2026 — يتكتب يدوي':'Before January 2026 — by hand'}</td></tr>`;
+      if(r.state==='none') return `<tr style="color:#94a3b8"><td style="${td}">${name}</td><td style="${td}" colspan="4">${ar?'مش مكتوبة على فصل في الشهر ده':'Not assigned this month'}</td></tr>`;
+      any=true; if(r.state==='done') sum+=r.amt;
+      return `<tr><td style="${td}font-weight:700">${name}${r.state==='open'?` <span style="font-size:.66rem;color:#b45309;font-weight:700">(${ar?'الشهر لسه مفتوح':'month still open'})</span>`:''}</td><td style="${td}">${csKindName(r.kind)}</td><td style="${td}">${r.kind==='manager'?_mpEsc(r.place):_mpEsc(r.cls)}</td><td style="${td}text-align:center;font-weight:900;font-size:.95rem">${r.n}</td><td style="${td}text-align:center;font-weight:900;color:${r.amt?'#be185d':'#94a3b8'}">${r.amt?fmtNum(r.amt):(ar?'نفس المرتب':'same salary')}</td></tr>`;
+    }).join('');
+    const years=[_mpAcadY1()-1,_mpAcadY1()].filter(y=>y>=2025);
+    h=`<div class="noprint" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:10px">
+        <span style="font-size:.78rem;font-weight:800;color:#334155">${ar?'السنة الدراسية':'Academic year'}</span>
+        <select onchange="csOpenStaffBonus('${_mpEsc(staffId)}',this.value)" style="font-family:inherit;font-size:.84rem;padding:5px 9px;border:1.5px solid #cbd5e1;border-radius:9px">${years.map(y=>`<option value="${y}" ${y===y1?'selected':''}>${y} / ${y+1}</option>`).join('')}</select>
+        <button onclick="csPrintStaffForm('${_mpEsc(staffId)}',${y1})" style="background:#fff;color:#be185d;border:1.5px solid #be185d;border-radius:9px;padding:6px 14px;cursor:pointer;font-family:inherit;font-weight:800;font-size:.8rem">📄 ${ar?'طباعة الفورم الورقي مليان':'Print the paper form, filled'}</button>
+      </div>
+      <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:.82rem">
+        <thead><tr style="background:#fdf2f8;color:#831843"><th style="${td}text-align:right">${ar?'الشهر':'Month'}</th><th style="${td}text-align:right">${ar?'الوظيفة':'Role'}</th><th style="${td}text-align:right">${ar?'الفصول / الفرع':'Classes / branch'}</th><th style="${td}text-align:center">${ar?'عدد الأطفال':'No. of kids'}</th><th style="${td}text-align:center">${ar?'المكافأة (درهم)':'Bonus (AED)'}</th></tr></thead>
+        <tbody>${body}<tr style="background:#fdf2f8;font-weight:900"><td style="${td}" colspan="4">${ar?'إجمالي المكافأة حسب الجدول — الشهور المقفولة':'Total by schedule — closed months'}</td><td style="${td}text-align:center;color:#be185d;font-size:.95rem">${fmtNum(sum)}</td></tr></tbody></table></div>
+      <div style="font-size:.72rem;color:#64748b;margin-top:8px;line-height:1.7">${ar
+        ?'العدد = الأطفال اللي دفعوا الشهر كامل (بباص أو من غير) + اللي دفعوا أكتر من نص رسوم الشهر، محسوب على الشهر اللي الرسوم مدفوعة عنه. المديرة: كل أطفال الفرع / الفيلا — المدرّسة والمساعدة: أطفال فصولها (جدول المدرّسة). الشاشة دي بتظهر للأدمن بس.'
+        :'Count = children who paid the month in full (with or without the bus) + more than half of it, by the month the fees are for. Manager: all children of the branch / villa — teacher and assistant: the children of their classes (teacher schedule). Admin only.'}</div>`;
+    if(!any) h=`<div style="background:#fffbeb;border:1.5px solid #fcd34d;border-radius:10px;padding:8px 12px;font-size:.78rem;font-weight:700;color:#92400e;margin-bottom:10px">${ar?'مفيش شهر محسوب في السنة دي لسه.':'No counted month in this year yet.'}</div>`+h;
+  }
+  _mpOverlay('cs-bonus-ov','#be185d','🎯 '+(ar?'مكافأة الموظفة':'Staff bonus')+' — '+_mpEsc(s.name)+' — '+y1+' / '+(y1+1),h);
+}
+function csPrintStaffForm(staffId,y1){
+  if(curRole!=='admin') return;
+  const s=(DB.staff||[]).find(x=>String(x.id)===String(staffId)); if(!s) return;
+  y1=Number(y1)||_mpAcadY1();
+  const idx=mpIndex(); const b=CB();
+  const rows=csYearRows(idx,curBid,staffId,y1).filter(r=>r.kind);
+  const last=rows[rows.length-1];
+  const o={pos:last?last.kind:'teacher',y1,scope:'all',classes:[],name:s.name,amt:true,place:last?last.place:(b?b.en:''),
+    calc:mon=>{ const m=csStaffMonth(idx,curBid,staffId,mon); return m?{k:m.n,place:m.place,cls:m.cls,kind:m.kind==='manager'?'manager':'teacher'}:null; }};
+  const w=window.open('','_blank'); if(!w) return;
+  w.document.write(`<!doctype html><html dir="ltr"><head><meta charset="utf-8"><title>Bonus Tracking Form - ${_mpEsc(s.name)}</title>
+    <style>@page{size:A4 portrait;margin:14mm}body{margin:0;-webkit-print-color-adjust:exact;print-color-adjust:exact}</style></head>
+    <body>${_mpBonusFormHtml(o,false)}</body></html>`);
+  w.document.close(); setTimeout(()=>{ try{ w.focus(); w.print(); }catch(e){} },350);
+}
+// every staff member written on a class or as a manager in the open branch, one line each
+async function csOpenAllBonus(y1){
+  if(curRole!=='admin') return;
+  const ar=lang==='ar';
+  await csLoad();
+  y1=Number(y1)||_mpAcadY1();
+  const td='padding:5px 7px;border-bottom:1px solid #e5e7eb;';
+  let h='';
+  const d=CS.rows[curBid];
+  if(!CS.ok) h=`<div style="padding:14px;color:#991b1b;font-weight:700;font-size:.84rem">${ar?'جدول "مدرّسات الفصول" لسه مش جاهز في قاعدة البيانات.':'The class-staff table is not ready in the database yet.'}</div>`;
+  else if(!d||!d.periods.length) h=`<div style="padding:14px;font-size:.86rem;line-height:1.9;color:#334155">${ar?'لسه مفيش مدرّسات مكتوبة على فصول الفرع ده.<br>اكتبيهم من: <b>الأطفال ← 👩‍🏫 مدرّسات الفصول</b>.':'No staff are written on this branch\'s classes yet. Set them in: <b>Children → Class Teachers</b>.'}</div>`;
+  else {
+    const ids=new Set(); d.periods.forEach(p=>{ Object.values(p.mgr||{}).forEach(v=>v&&ids.add(String(v))); Object.values(p.cls||{}).forEach(x=>{ if(x.t) ids.add(String(x.t)); if(x.a) ids.add(String(x.a)); }); });
+    const idx=mpIndex(), cur=_mpCurMon();
+    const mons=_mpAcadMonths(y1).filter(m=>m>='2026-01'&&m<=cur);
+    const order={manager:0,teacher:1,assistant:2};
+    const lines=[...ids].map(id=>{ const rows=csYearRows(idx,curBid,id,y1).filter(r=>r.kind); const last=rows[rows.length-1]; return {id,name:csStaffName(id)||('#'+id),rows,last,sum:rows.filter(r=>r.state==='done').reduce((s,r)=>s+r.amt,0)}; })
+      .filter(l=>l.rows.length).sort((a,b)=>(order[a.last.kind]-order[b.last.kind])||a.name.localeCompare(b.name));
+    const SH=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'], SA=['يناير','فبراير','مارس','أبريل','مايو','يونيو','يوليو','أغسطس','سبتمبر','أكتوبر','نوفمبر','ديسمبر'];
+    const years=[_mpAcadY1()-1,_mpAcadY1()].filter(y=>y>=2025);
+    h=`<div class="noprint" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:10px">
+        <span style="font-size:.78rem;font-weight:800;color:#334155">${ar?'السنة الدراسية':'Academic year'}</span>
+        <select onchange="csOpenAllBonus(this.value)" style="font-family:inherit;font-size:.84rem;padding:5px 9px;border:1.5px solid #cbd5e1;border-radius:9px">${years.map(y=>`<option value="${y}" ${y===y1?'selected':''}>${y} / ${y+1}</option>`).join('')}</select>
+      </div>
+      <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:.78rem">
+      <thead><tr style="background:#fdf2f8;color:#831843"><th style="${td}text-align:right">#</th><th style="${td}text-align:right">${ar?'الموظفة':'Staff'}</th><th style="${td}text-align:right">${ar?'الوظيفة':'Role'}</th><th style="${td}text-align:right">${ar?'الفصول':'Classes'}</th>${mons.map(m=>`<th style="${td}text-align:center;white-space:nowrap">${(ar?SA:SH)[Number(m.slice(5,7))-1]}${m===cur?' *':''}</th>`).join('')}<th style="${td}text-align:center">${ar?'إجمالي المكافأة':'Bonus total'}</th></tr></thead>
+      <tbody>${lines.map((l,i)=>`<tr><td style="${td}color:#9ca3af">${i+1}</td><td style="${td}font-weight:800;cursor:pointer;color:#1e3a8a" onclick="csOpenStaffBonus('${_mpEsc(l.id)}',${y1})">${_mpEsc(l.name)}</td><td style="${td}">${csKindName(l.last.kind)}</td><td style="${td}">${l.last.kind==='manager'?(ar?'كل الفصول':'All classes'):_mpEsc(l.last.cls)}</td>${mons.map(m=>{ const r=l.rows.find(x=>x.mon===m); return `<td style="${td}text-align:center;white-space:nowrap">${r?`<b>${r.n}</b>${r.amt?`<div style="font-size:.68rem;font-weight:800;color:#be185d">${fmtNum(r.amt)}</div>`:''}`:'<span style="color:#cbd5e1">—</span>'}</td>`; }).join('')}<td style="${td}text-align:center;font-weight:900;color:#be185d">${fmtNum(l.sum)}</td></tr>`).join('')}
+      <tr style="background:#fdf2f8;font-weight:900"><td style="${td}" colspan="${4+mons.length}">${ar?'إجمالي مكافآت الفرع — الشهور المقفولة':'Branch bonus total — closed months'}</td><td style="${td}text-align:center;color:#be185d">${fmtNum(lines.reduce((s,l)=>s+l.sum,0))}</td></tr></tbody></table></div>
+      <div style="font-size:.72rem;color:#64748b;margin-top:8px;line-height:1.7">${ar
+        ?'الرقم الأسود = عدد الأطفال المحسوب للمكافأة في الشهر، والرقم الوردي تحته = مبلغ المكافأة حسب الجدول (فاضي = نفس المرتب). * = الشهر لسه مفتوح ومش داخل في الإجمالي. اضغطي على اسم الموظفة لتفاصيلها. الشاشة دي بتظهر للأدمن بس.'
+        :'Black = children counted for the bonus that month, pink = bonus by schedule (empty = same salary). * = month still open, not in the total. Click a name for details. Admin only.'}</div>`;
+  }
+  _mpOverlay('cs-all-ov','#be185d','🎯 '+(ar?'مكافآت كل الموظفات':'All staff bonuses')+' — '+_mpEsc(tBN(CB()))+' — '+y1+' / '+(y1+1),h);
+}
+// ═══════════════════════════════════════════════════════════════════
 //  MONTHLY PERFORMANCE (Admin only) — counted by the month the fees are FOR
 // ═══════════════════════════════════════════════════════════════════
 // The managers' monthly bonus is paid on the number of children who paid the full month, so:
@@ -4203,7 +4473,7 @@ function renderMonthlyPerformance(){
   const fixLine=nFix?`<div onclick="mpOpenFixList()" style="cursor:pointer;background:#fffbeb;border:1.5px solid #fcd34d;border-radius:10px;padding:8px 12px;margin-bottom:10px;font-size:.78rem;font-weight:700;color:#92400e">⚠️ ${ar
       ?nFix+' إيصال فترتهم (من – إلى) مكتوبة غلط — اتحسبوا على أقرب شهر منطقي. اضغطي لعرض القائمة وتصحيحهم.'
       :nFix+' receipts have an impossible period (from – to) — counted on the nearest sensible month. Click for the list.'}</div>`:'';
-  const bonusBtn=`<div style="margin-bottom:10px"><button onclick="mpOpenBonusForm()" style="background:#be185d;color:#fff;border:none;border-radius:10px;padding:8px 16px;cursor:pointer;font-family:'Tajawal',sans-serif;font-weight:800;font-size:.82rem">🎯 ${ar?'فورم متابعة المكافأة السنوية — يتملى من السيستم':'Annual Bonus Tracking Form — filled from the system'}</button></div>`;
+  const bonusBtn=`<div style="margin-bottom:10px;display:flex;gap:8px;flex-wrap:wrap"><button onclick="csOpenAllBonus()" style="background:#9d174d;color:#fff;border:none;border-radius:10px;padding:8px 16px;cursor:pointer;font-family:'Tajawal',sans-serif;font-weight:800;font-size:.82rem">🎯 ${ar?'مكافآت كل الموظفات (العدد + المبلغ)':'All staff bonuses (count + amount)'}</button><button onclick="mpOpenBonusForm()" style="background:#be185d;color:#fff;border:none;border-radius:10px;padding:8px 16px;cursor:pointer;font-family:'Tajawal',sans-serif;font-weight:800;font-size:.82rem">🎯 ${ar?'فورم متابعة المكافأة السنوية — يتملى من السيستم':'Annual Bonus Tracking Form — filled from the system'}</button></div>`;
   container.innerHTML=fixLine+bonusBtn+scopes.map(s=>_mpTable(idx,allMonths,s)).join('');
   container.style.display='block';
 }
@@ -4216,7 +4486,7 @@ function _mpOverlay(id,color,title,body,printCall){
     <div style="background:${color};color:#fff;padding:12px 16px;display:flex;justify-content:space-between;align-items:center;gap:8px">
       <div class="mp-title" style="font-weight:900">${title}</div>
       <div style="display:flex;gap:6px">
-        <button onclick="${printCall||`mpPrint('${id}')`}" style="background:rgba(255,255,255,.25);color:#fff;border:none;border-radius:8px;padding:4px 12px;cursor:pointer;font-family:inherit;font-weight:700">🖨️ ${lang==='ar'?'طباعة':'Print'}</button>
+        ${printCall==='none'?'':`<button onclick="${printCall||`mpPrint('${id}')`}" style="background:rgba(255,255,255,.25);color:#fff;border:none;border-radius:8px;padding:4px 12px;cursor:pointer;font-family:inherit;font-weight:700">🖨️ ${lang==='ar'?'طباعة':'Print'}</button>`}
         <button onclick="document.getElementById('${id}').remove()" style="background:rgba(255,255,255,.25);color:#fff;border:none;border-radius:8px;padding:4px 12px;cursor:pointer;font-size:1rem">✕</button>
       </div>
     </div>
@@ -4343,27 +4613,32 @@ function _mpBonusState(){
 // The form itself (English, like the paper). blank = an empty copy to fill by hand.
 function _mpBonusFormHtml(o,blank){
   const b=CB(); const V=o.scope!=='all'?VILLAS[o.scope]:null;
-  const place=(b?b.en:'')+(V?' — '+V.en+' · '+V.short:'');
+  const place=o.place||((b?b.en:'')+(V?' — '+V.en+' · '+V.short:''));
   const cur=_mpCurMon(); const idx=blank?null:mpIndex();
   const EN=['January','February','March','April','May','June','July','August','September','October','November','December'];
   const cls=o.pos==='teacher'?o.classes.join(' + '):'All classes';
-  const canCount=!blank&&(o.pos==='manager'||o.classes.length>0);
+  const canCount=!blank&&(!!o.calc||o.pos==='manager'||o.classes.length>0);
+  // o.calc(mon) → {k, place, cls, kind} lets a staff member's own months be written (classes can change in the year)
+  const one=o.calc||(mon=>({k:mpBonusKids(idx,mon,o.scope,o.classes).length,place,cls,kind:o.pos==='manager'?'manager':'teacher'}));
   const showAmt=!blank&&o.amt;
   let sum=0, open=false, old=false;
   const nav='#1b3350', line='1px solid #b8c7d9';
   const tdS=`border:${line};padding:0 8px;height:40px;font-size:12px;`;
   const rows=_mpAcadMonths(o.y1).map(mon=>{
-    let n='', amt='';
+    let n='', amt='', rp='', rc='';
     if(canCount&&mon<=cur){
       if(mon<'2026-01') old=true;
       else {
-        const k=mpBonusKids(idx,mon,o.scope,o.classes).length, a=mpBonusAmount(o.pos,k);
-        n=String(k)+(mon===cur?' *':''); amt=a?String(a):'—';
-        if(mon===cur) open=true; else sum+=a;
+        const x=one(mon);
+        if(x){
+          const a=mpBonusAmount(x.kind,x.k);
+          n=String(x.k)+(mon===cur?' *':''); amt=a?String(a):'—'; rp=x.place; rc=x.cls;
+          if(mon===cur) open=true; else sum+=a;
+        }
       }
     }
     const filled=n!=='';
-    return `<tr><td style="${tdS}">${EN[Number(mon.slice(5,7))-1]}</td><td style="${tdS}">${filled?_mpEsc(place):''}</td><td style="${tdS}">${filled?_mpEsc(cls):''}</td><td style="${tdS}text-align:center;font-weight:700;font-size:14px">${n}</td>${showAmt?`<td style="${tdS}text-align:center">${amt}</td>`:''}<td style="${tdS}"></td><td style="${tdS}"></td><td style="${tdS}"></td></tr>`;
+    return `<tr><td style="${tdS}">${EN[Number(mon.slice(5,7))-1]}</td><td style="${tdS}">${filled?_mpEsc(rp):''}</td><td style="${tdS}">${filled?_mpEsc(rc):''}</td><td style="${tdS}text-align:center;font-weight:700;font-size:14px">${n}</td>${showAmt?`<td style="${tdS}text-align:center">${amt}</td>`:''}<td style="${tdS}"></td><td style="${tdS}"></td><td style="${tdS}"></td></tr>`;
   }).join('');
   const thS=`background:${nav};color:#fff;border:1px solid ${nav};padding:10px 8px;font-size:11px;text-align:left;-webkit-print-color-adjust:exact;print-color-adjust:exact;`;
   const box=on=>on?'[ X ]':'[ &nbsp; ]';
@@ -4375,7 +4650,7 @@ function _mpBonusFormHtml(o,blank){
     <table style="width:100%;border-collapse:collapse;font-size:13px;margin-bottom:14px"><tr>
       <td style="padding:6px 0;width:56%">Staff name: ${!blank&&o.name?`<b style="border-bottom:1px solid #111;padding:0 10px">${_mpEsc(o.name)}</b>`:blankLine(36)}</td>
       <td style="padding:6px 0">Academic year: ${blank?'20____ / 20____':`<b>${o.y1} / ${o.y1+1}</b>`}</td></tr><tr>
-      <td style="padding:6px 0">Position: ${box(!blank&&o.pos==='manager')} Manager &nbsp;&nbsp; ${box(!blank&&o.pos==='teacher')} Teacher</td>
+      <td style="padding:6px 0">Position: ${box(!blank&&o.pos==='manager')} Manager &nbsp;&nbsp; ${box(!blank&&o.pos==='teacher')} Teacher${!blank&&o.pos==='assistant'?' &nbsp;&nbsp; '+box(true)+' Assistant':''}</td>
       <td style="padding:6px 0">Branch: ${blank?blankLine(28):`<b>${_mpEsc(place)}</b>`}</td></tr></table>
     <table style="width:100%;border-collapse:collapse">
       <thead><tr><th style="${thS}">Month</th><th style="${thS}">Nursery / Branch</th><th style="${thS}">Class(es)</th><th style="${thS}">No. of kids</th>${showAmt?`<th style="${thS}">Bonus by schedule (AED)</th>`:''}<th style="${thS}">Staff initials</th><th style="${thS}">Manager initials</th><th style="${thS}">Accounts initials</th></tr></thead>
@@ -6438,6 +6713,7 @@ function renderKidsWeek(){
   const badge=el('att-day-badge');
   if(badge){badge.textContent=`📆 ${fmtD(weekDays[0])} — ${fmtD(weekDays[6])}`;badge.style.background='#eff6ff';badge.style.color='#1e3a8a';}
   el('att-day-label').innerHTML='';
+  if(!CS.loaded&&!CS.loading) csLoad().then(()=>{ if(CS.ok&&CS.rows[curBid]) renderKidsWeek(); });   // class teachers, once per session
 
   // ── Fetch fresh attendance for this week from Supabase ──
   const weekMin=weekDays[0], weekMax=weekDays[6];
@@ -6599,7 +6875,7 @@ function renderKidsWeek(){
 
     return`<div style="margin-bottom:14px;border:1.5px solid var(--border);border-radius:12px;overflow:hidden">
       <div style="background:#1e3a8a;color:#fff;padding:8px 12px;font-weight:800;font-size:.82rem">
-        🎓 ${cls} <span style="font-weight:400;opacity:.8;font-size:.72rem">(${kids.length} ${lang==='ar'?'طفل':'children'})</span>
+        🎓 ${cls} <span style="font-weight:400;opacity:.8;font-size:.72rem">(${kids.length} ${lang==='ar'?'طفل':'children'})</span>${csHead(cls)}
       </div>
       <div style="overflow-x:auto">
         <table style="width:100%;border-collapse:collapse;font-size:.75rem;min-width:500px">
@@ -13931,6 +14207,7 @@ const LH_IMAGES={
 // ═══════════════════════════════════════════════
 // ── Monthly class attendance register (printable) ───────────────────
 function openAttendanceRegisterDialog(){
+  csLoad();   // who is in charge of each class (printed on the register)
   const classes=[...new Set(VK().filter(c=>!c.leaveDate).map(c=>c.className||'—'))].sort((a,b)=>a.localeCompare(b,'en'));
   const now=new Date();
   const mon=now.getFullYear()+'-'+String(now.getMonth()+1).padStart(2,'0');
@@ -13945,7 +14222,7 @@ function openAttendanceRegisterDialog(){
           ${classes.map(c=>`<option value="${String(c).replace(/"/g,'&quot;')}">${c}</option>`).join('')}
         </select></div>
     </div>
-    <div style="font-size:.7rem;color:#9ca3af;margin-bottom:10px">خانة المُدرّسة والمساعدة بتفضل فاضية على الكشف عشان تتكتب بخط اليد.</div>
+    <div style="font-size:.7rem;color:#9ca3af;margin-bottom:10px">اسم المُدرّسة والمساعدة بيتكتبوا على الكشف من «👩‍🏫 مدرّسات الفصول» (في صفحة الأطفال). لو الفصل مش متسجّل عليه حد، الخانة بتفضل فاضية.</div>
     <button onclick="printAttendanceRegister()" style="width:100%;background:#7c3aed;color:#fff;border:none;border-radius:10px;padding:12px;cursor:pointer;font-weight:900;font-size:.95rem">🖨️ طباعة — Print</button>`);
 }
 
@@ -13985,6 +14262,7 @@ function printAttendanceRegister(){
   };
   const pages=[];
   for(const cls of wanted){
+    const _cs=csFor(cls,mon);
     const kids=inMonth.filter(c=>(c.className||'—')===cls).sort((a,b)=>(a.name||'').trim().localeCompare((b.name||'').trim(),'en',{sensitivity:'base'}));
     const chunks=[]; for(let i=0;i<kids.length;i+=ROWS) chunks.push(kids.slice(i,i+ROWS)); if(!chunks.length) chunks.push([]);
     chunks.forEach((chunk,ci)=>{
@@ -13998,9 +14276,9 @@ function printAttendanceRegister(){
         <div class="hd">${vLogo}<div class="h1">${esc(branchEn)}${branchSub?`<br><span>${esc(branchSub)}</span>`:''}</div>
           <div class="h2"><b>KIDS ATTENDANCE REGISTER</b><span>Monthly Class Attendance Tracker</span></div>
           <div class="h3">Doc No: CCNG-ED-F-001<br>Rev 01</div></div>
-        <table class="meta"><tr><td class="l">Class Teacher</td><td class="v"></td><td class="l">Class Name</td><td class="v"><b>${esc(cls)}</b></td><td class="l">Class Assistant</td><td class="v"></td><td class="l">Month / Year</td><td class="v"><b>${monLabel}</b></td></tr></table>
+        <table class="meta"><tr><td class="l">Class Teacher</td><td class="v"><b>${esc(_cs.t)}</b></td><td class="l">Class Name</td><td class="v"><b>${esc(cls)}</b></td><td class="l">Class Assistant</td><td class="v"><b>${esc(_cs.a)}</b></td><td class="l">Month / Year</td><td class="v"><b>${monLabel}</b></td></tr></table>
         <table class="g"><thead><tr><th class="no">NO.</th><th class="nm">NAME</th><th class="tm">KIDS<br>TIMING</th>${dayHead}</tr></thead><tbody>${rows}</tbody></table>
-        <div class="ft"><span>Class Teacher: ________________</span><span>Class Assistant: ________________</span><span>Manager Name: ________________</span><span>Date: ____________</span></div>
+        <div class="ft"><span>Class Teacher: ${_cs.t?esc(_cs.t)+' ________':'________________'}</span><span>Class Assistant: ${_cs.a?esc(_cs.a)+' ________':'________________'}</span><span>Manager Name: ________________</span><span>Date: ____________</span></div>
         <div class="doc">Kids Attendance Register &nbsp;|&nbsp; ${esc(cls)} &nbsp;|&nbsp; ${monLabel} &nbsp;|&nbsp; Page ${ci+1} of ${chunks.length}</div>
       </div>`);
     });
@@ -14637,7 +14915,7 @@ async function openDriverTripSheet(){
         <div style="background:rgba(0,0,0,.18);padding:2mm 7mm;border-radius:8px;text-align:right">
           <div style="font-size:7pt;opacity:.8">Driver / السواق</div>
           <div style="font-size:13pt;font-weight:900">${g.dName}</div>
-          <div style="font-size:8pt;opacity:.9">Bus: ${bus?.busNumber||'—'}${bus?.assistantName?' &nbsp;|&nbsp; Asst: '+bus.assistantName:''}</div>
+          <div style="font-size:8pt;opacity:.9">Bus: ${bus?.busNumber||'—'} &nbsp;|&nbsp; Supervisor / المشرفة: ${bus?.assistantName||'________'}</div>
         </div>
       </div>
       <div style="background:${col}20;border-bottom:2px solid ${col}44;padding:1.5mm 8mm;font-size:8pt;font-weight:700;color:#374151;display:flex;gap:20mm">
@@ -14779,7 +15057,8 @@ async function renderBusTripSheet(){
         <div style="background:${tabColor}15;border-bottom:2px solid ${tabColor}33;padding:9px 14px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px">
           <div style="font-weight:900;font-size:.9rem;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
             <span style="background:${tabColor};color:#fff;padding:3px 11px;border-radius:9px;font-size:.85rem">🚌 ${busKey}</span>
-            ${info?.driverName?`<span style="font-size:.75rem;color:#374151">👨‍✈️ ${info.driverName}</span>`:''}
+            ${info?.driverName?`<span style="font-size:.75rem;color:#374151">👨‍✈️ السواق: <b>${info.driverName}</b></span>`:''}
+            ${busKey==='غير محددة'?'':`<span style="font-size:.75rem;color:#374151">👤 المشرفة: <b>${info?.assistantName||'________'}</b></span>`}
             ${info?.driverContact?`<span style="font-size:.75rem;color:#374151">📞 ${info.driverContact}</span>`:''}
           </div>
           <div style="display:flex;gap:8px;align-items:center">
@@ -16658,6 +16937,7 @@ function renderStaff(){
           <button class="btn bo bsm" onclick="openStaffForm('${s.id}')">✏️ Edit</button>
           ${curRole==='admin'?`<button class="btn bsm" onclick="openLoanModal('${s.id}')" style="background:#fef3c7;color:#92400e;border:1.5px solid #fde68a;border-radius:8px;padding:4px 10px;cursor:pointer;font-size:.74rem;font-weight:700">💳 Loans</button>`:''}
           ${curRole==='admin'&&isExited?`<button class="btn bsm" onclick="calcEOGForStaff('${s.id}')" style="background:#1e3a8a;color:#fff;border:none;border-radius:8px;padding:4px 10px;cursor:pointer;font-size:.74rem;font-weight:700">📋 EOS</button>`:''}
+          ${curRole==='admin'&&!isExited?`<button class="btn bsm" onclick="csOpenStaffBonus('${s.id}')" style="background:#fce7f3;color:#9d174d;border:1.5px solid #fbcfe8;border-radius:8px;padding:4px 10px;cursor:pointer;font-size:.74rem;font-weight:700">🎯 ${lang==='ar'?'المكافأة':'Bonus'}</button>`:''}
           <button class="btn bd bsm" onclick="deleteStaff('${s.id}')">🗑</button>
           ${curRole==='admin'&&(s.grossSalary||s.basicSalary)>0?`<span style="background:#d1fae5;color:#065f46;border-radius:7px;padding:2px 8px;font-size:.72rem;font-weight:800">Gross: ${fmtNum(s.grossSalary||s.basicSalary)} AED</span>`:''}
           ${s.transferCode?`<span style="background:#ede9fe;color:#5b21b6;border-radius:7px;padding:2px 8px;font-size:.72rem;font-weight:800">${s.transferCode}</span>`:''}
@@ -16824,7 +17104,7 @@ async function printByTripTime(){
     <div style="margin-bottom:8mm;break-inside:avoid">
       <div style="background:${col};color:#fff;padding:5px 10px;border-radius:6px 6px 0 0;display:flex;justify-content:space-between;align-items:center">
         <div style="font-weight:900;font-size:10.5pt">🚌 السواق: ${grp.driverName} &nbsp;|&nbsp; باص: ${grp.busNumber}</div>
-        <div style="font-size:9pt">${grp.assistant?'👤 '+grp.assistant:''} &nbsp;👶 ${grp.children.length}</div>
+        <div style="font-size:9pt">👤 المشرفة: ${grp.assistant||'________'} &nbsp;👶 ${grp.children.length}</div>
       </div>
       <table style="width:100%;border-collapse:collapse;font-size:9pt">
         <thead><tr style="background:${bgL}">
@@ -17568,7 +17848,7 @@ function printMonthlyBusRoster(){
       </div>
       ${Object.entries(byDriver).map(([key,grp])=>`
       <div style="background:${bgL};border:1px solid ${col}44;padding:4px 0;margin-top:3mm">
-        <div style="padding:3px 10px;font-weight:800;font-size:9.5pt;color:${col}">🚌 ${grp.driver} (${grp.busNum}) ${grp.assistant?'| 👤 '+grp.assistant:''}</div>
+        <div style="padding:3px 10px;font-weight:800;font-size:9.5pt;color:${col}">🚌 السواق: ${grp.driver} (${grp.busNum}) | 👤 المشرفة: ${grp.assistant||'________'}</div>
         <table style="width:100%;border-collapse:collapse;font-size:8.5pt">
           <thead><tr style="background:rgba(0,0,0,.05)">
             <th style="padding:3px 8px;text-align:right">#</th>
@@ -17918,7 +18198,9 @@ async function printTwoWeekBusRoster(){
         <div style="background:rgba(0,0,0,.15);padding:3mm 6mm;border-radius:8px;text-align:right">
           <div style="font-size:7.5pt;opacity:.8">Driver / السواق</div>
           <div style="font-size:12pt;font-weight:900">${grp.driverName}</div>
-          <div style="font-size:8pt;opacity:.85">Bus ${grp.busNum}${grp.assistant?' | '+grp.assistant:''}</div>
+          <div style="font-size:8pt;opacity:.85">Bus ${grp.busNum}</div>
+          <div style="font-size:7.5pt;opacity:.8;margin-top:1mm">Supervisor / المشرفة</div>
+          <div style="font-size:10.5pt;font-weight:900">${grp.assistant||'________________'}</div>
           <button class="np" onclick="printOnlyDriverTrip('tp-${pIdx}')" style="margin-top:2mm;background:#fff;color:${col};border:none;padding:3px 10px;border-radius:6px;cursor:pointer;font-size:7.5pt;font-weight:700;width:100%">🖨️ Print all trips for this driver</button>
         </div>
       </div>
