@@ -2434,7 +2434,7 @@ let ANTHROPIC_KEY = localStorage.getItem('anthropic_key') || '';
 // Bump this string on every future edit to index.html — checkForUpdate() compares it
 // against the live deployed file so an open tab can prompt for a refresh instead of
 // silently running stale code (open tabs on shared/manager devices never reload on their own).
-const APP_VERSION='2026-12-03-3';
+const APP_VERSION='2026-12-03-4';
 const SUPA_URL = 'https://gsosfpjknvoqltzusmsu.supabase.co';
 const SUPA_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imdzb3NmcGprbnZvcWx0enVzbXN1Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzE5MDA4MTQsImV4cCI6MjA4NzQ3NjgxNH0.d2h2mi7rxzgC4vYgPKiFdh5OCVJk_mHlQ1SVaiTVauM';
 const sb = supabase.createClient(SUPA_URL, SUPA_KEY, {auth:{persistSession:false, autoRefreshToken:true, detectSessionInUrl:false}});
@@ -4124,7 +4124,7 @@ async function csOpenStaffBonus(staffId,y1){
       </div>
       <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:.82rem">
         <thead><tr style="background:#fdf2f8;color:#831843"><th style="${td}text-align:right">${ar?'الشهر':'Month'}</th><th style="${td}text-align:right">${ar?'الوظيفة':'Role'}</th><th style="${td}text-align:right">${ar?'الفصول / الفرع':'Classes / branch'}</th><th style="${td}text-align:center">${ar?'عدد الأطفال':'No. of kids'}</th><th style="${td}text-align:center">${ar?'المكافأة (درهم)':'Bonus (AED)'}</th></tr></thead>
-        <tbody>${body}<tr style="background:#fdf2f8;font-weight:900"><td style="${td}" colspan="4">${ar?'إجمالي المكافأة حسب الجدول — الشهور المقفولة':'Total by schedule — closed months'}</td><td style="${td}text-align:center;color:#be185d;font-size:.95rem">${fmtNum(sum)}</td></tr></tbody></table></div>
+        <tbody>${body}<tr style="background:#fdf2f8;font-weight:900"><td style="${td}" colspan="4">${ar?'المكافأة السنوية = مجموع مكافآت الشهور — لحد دلوقتي (الشهور المقفولة)':'Annual bonus = sum of the monthly bonuses — closed months so far'}</td><td style="${td}text-align:center;color:#be185d;font-size:.95rem">${fmtNum(sum)}</td></tr></tbody></table></div>
       <div style="font-size:.72rem;color:#64748b;margin-top:8px;line-height:1.7">${ar
         ?'العدد = الأطفال اللي دفعوا الشهر كامل (بباص أو من غير) + اللي دفعوا أكتر من نص رسوم الشهر، محسوب على الشهر اللي الرسوم مدفوعة عنه. المديرة: كل أطفال الفرع / الفيلا — المدرّسة والمساعدة: أطفال فصولها (جدول المدرّسة). كل شهر محسوب على مين كانت ماسكة الفصل وقتها وعلى فصل الطفل المكتوب في إيصال الشهر ده، فتغيير المدرّسة أو نقل طفل بعدين مش بيغيّر الشهور اللي فاتت. الشاشة دي بتظهر للأدمن بس.'
         :'Count = children who paid the month in full (with or without the bus) + more than half of it, by the month the fees are for. Manager: all children of the branch / villa — teacher and assistant: the children of their classes (teacher schedule). Admin only.'}</div>`;
@@ -4172,9 +4172,9 @@ async function csOpenAllBonus(y1){
         <select onchange="csOpenAllBonus(this.value)" style="font-family:inherit;font-size:.84rem;padding:5px 9px;border:1.5px solid #cbd5e1;border-radius:9px">${years.map(y=>`<option value="${y}" ${y===y1?'selected':''}>${y} / ${y+1}</option>`).join('')}</select>
       </div>
       <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:.78rem">
-      <thead><tr style="background:#fdf2f8;color:#831843"><th style="${td}text-align:right">#</th><th style="${td}text-align:right">${ar?'الموظفة':'Staff'}</th><th style="${td}text-align:right">${ar?'الوظيفة':'Role'}</th><th style="${td}text-align:right">${ar?'الفصول':'Classes'}</th>${mons.map(m=>`<th style="${td}text-align:center;white-space:nowrap">${(ar?SA:SH)[Number(m.slice(5,7))-1]}${m===cur?' *':''}</th>`).join('')}<th style="${td}text-align:center">${ar?'إجمالي المكافأة':'Bonus total'}</th></tr></thead>
+      <thead><tr style="background:#fdf2f8;color:#831843"><th style="${td}text-align:right">#</th><th style="${td}text-align:right">${ar?'الموظفة':'Staff'}</th><th style="${td}text-align:right">${ar?'الوظيفة':'Role'}</th><th style="${td}text-align:right">${ar?'الفصول':'Classes'}</th>${mons.map(m=>`<th style="${td}text-align:center;white-space:nowrap">${(ar?SA:SH)[Number(m.slice(5,7))-1]}${m===cur?' *':''}</th>`).join('')}<th style="${td}text-align:center">${ar?'المكافأة السنوية لحد دلوقتي':'Annual bonus so far'}</th></tr></thead>
       <tbody>${lines.map((l,i)=>`<tr><td style="${td}color:#9ca3af">${i+1}</td><td style="${td}font-weight:800;cursor:pointer;color:#1e3a8a" onclick="csOpenStaffBonus('${_mpEsc(l.id)}',${y1})">${_mpEsc(l.name)}</td><td style="${td}">${csKindName(l.last.kind)}</td><td style="${td}">${l.last.kind==='manager'?(ar?'كل الفصول':'All classes'):_mpEsc(l.last.cls)}</td>${mons.map(m=>{ const r=l.rows.find(x=>x.mon===m); return `<td style="${td}text-align:center;white-space:nowrap">${r?`<b>${r.n}</b>${r.amt?`<div style="font-size:.68rem;font-weight:800;color:#be185d">${fmtNum(r.amt)}</div>`:''}`:'<span style="color:#cbd5e1">—</span>'}</td>`; }).join('')}<td style="${td}text-align:center;font-weight:900;color:#be185d">${fmtNum(l.sum)}</td></tr>`).join('')}
-      <tr style="background:#fdf2f8;font-weight:900"><td style="${td}" colspan="${4+mons.length}">${ar?'إجمالي مكافآت الفرع — الشهور المقفولة':'Branch bonus total — closed months'}</td><td style="${td}text-align:center;color:#be185d">${fmtNum(lines.reduce((s,l)=>s+l.sum,0))}</td></tr></tbody></table></div>
+      <tr style="background:#fdf2f8;font-weight:900"><td style="${td}" colspan="${4+mons.length}">${ar?'إجمالي مكافآت الفرع (مجموع مكافآت الشهور المقفولة)':'Branch bonus total (sum of the closed months)'}</td><td style="${td}text-align:center;color:#be185d">${fmtNum(lines.reduce((s,l)=>s+l.sum,0))}</td></tr></tbody></table></div>
       <div style="font-size:.72rem;color:#64748b;margin-top:8px;line-height:1.7">${ar
         ?'الرقم الأسود = عدد الأطفال المحسوب للمكافأة في الشهر، والرقم الوردي تحته = مبلغ المكافأة حسب الجدول (فاضي = نفس المرتب). * = الشهر لسه مفتوح ومش داخل في الإجمالي. اضغطي على اسم الموظفة لتفاصيلها. الشاشة دي بتظهر للأدمن بس.'
         :'Black = children counted for the bonus that month, pink = bonus by schedule (empty = same salary). * = month still open, not in the total. Click a name for details. Admin only.'}</div>`;
@@ -4677,6 +4677,8 @@ function _mpBonusFormHtml(o,blank){
     const filled=n!=='';
     return `<tr><td style="${tdS}">${EN[Number(mon.slice(5,7))-1]}</td><td style="${tdS}">${filled?_mpEsc(rp):''}</td><td style="${tdS}">${filled?_mpEsc(rc):''}</td><td style="${tdS}text-align:center;font-weight:700;font-size:14px">${n}</td>${showAmt?`<td style="${tdS}text-align:center">${amt}</td>`:''}<td style="${tdS}"></td><td style="${tdS}"></td><td style="${tdS}"></td></tr>`;
   }).join('');
+  // her rule (2026-12-03): the annual bonus is the sum of the monthly bonuses — written once June is closed
+  const yearDone=canCount&&_mpAcadMonths(o.y1)[9]<cur;
   const thS=`background:${nav};color:#fff;border:1px solid ${nav};padding:10px 8px;font-size:11px;text-align:left;-webkit-print-color-adjust:exact;print-color-adjust:exact;`;
   const box=on=>on?'[ X ]':'[ &nbsp; ]';
   const blankLine=n=>'_'.repeat(n);
@@ -4692,8 +4694,8 @@ function _mpBonusFormHtml(o,blank){
     <table style="width:100%;border-collapse:collapse">
       <thead><tr><th style="${thS}">Month</th><th style="${thS}">Nursery / Branch</th><th style="${thS}">Class(es)</th><th style="${thS}">No. of kids</th>${showAmt?`<th style="${thS}">Bonus by schedule (AED)</th>`:''}<th style="${thS}">Staff initials</th><th style="${thS}">Manager initials</th><th style="${thS}">Accounts initials</th></tr></thead>
       <tbody>${rows}</tbody></table>
-    ${showAmt?`<div style="font-size:11px;color:#334155;margin-top:6px">Total by schedule for the closed months: <b>AED ${sum}</b></div>`:''}
-    <div style="font-size:13px;font-weight:700;margin-top:16px">Annual bonus amount (AED): ${blankLine(18)} &nbsp; Approved on: ${blankLine(18)}</div>
+    ${canCount?`<div style="font-size:11px;color:#334155;margin-top:6px">Annual bonus = the sum of the monthly bonuses by schedule. ${yearDone?'All months of the year are closed':'Closed months so far'}: <b>AED ${sum}</b>${old?' (months before January 2026 not included)':''}</div>`:''}
+    <div style="font-size:13px;font-weight:700;margin-top:16px">Annual bonus amount (AED): ${yearDone&&!old?`<b style="border-bottom:1px solid #111;padding:0 14px">${sum}</b>`:blankLine(18)} &nbsp; Approved on: ${blankLine(18)}</div>
     <div style="font-size:13px;font-weight:700;margin-top:16px">Manager signature: ${blankLine(25)} &nbsp; Accounts signature: ${blankLine(25)}</div>
     <div style="font-size:13px;font-weight:700;margin-top:16px">Remarks / verification: ${blankLine(56)}</div>
     <div style="font-size:13px;margin-top:14px">${blankLine(80)}</div>
@@ -4725,7 +4727,7 @@ function mpOpenBonusForm(){
       <div id="mpb-clslist" style="display:flex;gap:6px 14px;flex-wrap:wrap"></div>
     </div>
     <div style="margin-top:10px;display:flex;gap:10px;flex-wrap:wrap;align-items:center">
-      <label style="font-size:.8rem;font-weight:700;color:#334155"><input type="checkbox" id="mpb-amt" onchange="mpBonusRefresh()"> ${ar?'أضيفي عمود "مبلغ المكافأة حسب الجدول" لكل شهر':'Add a "bonus by schedule" column for each month'}</label>
+      <label style="font-size:.8rem;font-weight:700;color:#334155"><input type="checkbox" id="mpb-amt" checked onchange="mpBonusRefresh()"> ${ar?'أضيفي عمود "مبلغ المكافأة حسب الجدول" لكل شهر':'Add a "bonus by schedule" column for each month'}</label>
       <button onclick="mpBonusPrint(false)" style="background:#be185d;color:#fff;border:none;border-radius:9px;padding:7px 14px;cursor:pointer;font-family:inherit;font-weight:800;font-size:.8rem">🖨️ ${ar?'طباعة الفورم مليان':'Print the filled form'}</button>
       <button onclick="mpBonusPrint(true)" style="background:#fff;color:#be185d;border:1.5px solid #be185d;border-radius:9px;padding:6px 14px;cursor:pointer;font-family:inherit;font-weight:800;font-size:.8rem">📄 ${ar?'طباعة فورم فاضي':'Print an empty form'}</button>
     </div>
