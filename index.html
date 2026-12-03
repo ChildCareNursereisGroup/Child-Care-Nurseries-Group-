@@ -974,8 +974,8 @@ main{padding:12px;max-width:960px;margin:0 auto}
     </div>
     <!-- Sticky buttons at bottom — always visible -->
     <div id="adj-save-feedback" style="padding:0 16px"></div>
-    <div style="padding:12px 16px;border-top:1.5px solid #e5e7eb;background:#fff;border-radius:0 0 17px 17px;flex-shrink:0;display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px">
-      <button onclick="saveAdjDataToHistory()" style="background:#f59e0b;color:#fff;border:none;border-radius:10px;padding:11px;cursor:pointer;font-weight:800;font-family:'Tajawal',sans-serif;font-size:.88rem">💾 Save Data</button>
+    <div style="padding:12px 16px;border-top:1.5px solid #e5e7eb;background:#fff;border-radius:0 0 17px 17px;flex-shrink:0;display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px" id="adj-btn-row">
+      <button onclick="saveAdjDataToHistory()" id="adj-save-btn" style="background:#f59e0b;color:#fff;border:none;border-radius:10px;padding:11px;cursor:pointer;font-weight:800;font-family:'Tajawal',sans-serif;font-size:.88rem">💾 Save Data</button>
       <button onclick="printStaffAttReport('print')" style="background:#1e3a8a;color:#fff;border:none;border-radius:10px;padding:11px;cursor:pointer;font-weight:800;font-family:'Tajawal',sans-serif;font-size:.88rem">🖨️ Print PDF</button>
       <button onclick="printStaffAttReport('excel')" style="background:#059669;color:#fff;border:none;border-radius:10px;padding:11px;cursor:pointer;font-weight:800;font-family:'Tajawal',sans-serif;font-size:.88rem">📊 Excel</button>
     </div>
@@ -2434,7 +2434,7 @@ let ANTHROPIC_KEY = localStorage.getItem('anthropic_key') || '';
 // Bump this string on every future edit to index.html — checkForUpdate() compares it
 // against the live deployed file so an open tab can prompt for a refresh instead of
 // silently running stale code (open tabs on shared/manager devices never reload on their own).
-const APP_VERSION='2026-12-04-3';
+const APP_VERSION='2026-12-04-4';
 const SUPA_URL = 'https://gsosfpjknvoqltzusmsu.supabase.co';
 const SUPA_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imdzb3NmcGprbnZvcWx0enVzbXN1Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzE5MDA4MTQsImV4cCI6MjA4NzQ3NjgxNH0.d2h2mi7rxzgC4vYgPKiFdh5OCVJk_mHlQ1SVaiTVauM';
 const sb = supabase.createClient(SUPA_URL, SUPA_KEY, {auth:{persistSession:false, autoRefreshToken:true, detectSessionInUrl:false}});
@@ -8902,9 +8902,15 @@ async function openStaffAttReportModal(){
       </div>`}).join('');
   }
 
-  // Load saved values from staff_salary_history into adj inputs
+  // Salaries are owner-only (2026-12-04): staff_salary_history is locked to the admin in the database.
+  // Any other login never queries it here and does not get the save button.
+  const _adjAdm = curRole==='admin';
+  const _adjBtn = el('adj-save-btn'); if(_adjBtn) _adjBtn.style.display = _adjAdm?'':'none';
+  const _adjRow = el('adj-btn-row');  if(_adjRow) _adjRow.style.gridTemplateColumns = _adjAdm?'1fr 1fr 1fr':'1fr 1fr';
+  const _adjFb  = el('adj-save-feedback'); if(_adjFb) _adjFb.innerHTML='';
+  // Load saved values from staff_salary_history into adj inputs (admin only)
   const repMon = el('att-rep-month')?.value || mon;
-  const savedRows = await Promise.all(adjStaff.map(s=>
+  const savedRows = !_adjAdm ? [] : await Promise.all(adjStaff.map(s=>
     sb.from('staff_salary_history').select('bonus,bonus_reason,deduct_days,deduct_other,deduct_loan,present_days')
       .eq('staff_id', s.id).eq('month', repMon).maybeSingle()
   ));
@@ -8930,29 +8936,49 @@ async function openStaffAttReportModal(){
 async function saveAdjDataToHistory(){
   const mon = el('att-rep-month')?.value || (el('staffattdate')?.value||today()).substring(0,7);
   const fb = el('adj-save-feedback');
-  if(fb) fb.innerHTML=`<div style="background:#fef3c7;border-radius:8px;padding:8px;font-size:.78rem;color:#92400e;margin-bottom:6px">⏳ Saving...</div>`;
+  const ar = lang==='ar';
+  const say=(bg,fg,txt)=>{ if(fb) fb.innerHTML=`<div style="background:${bg};border-radius:8px;padding:8px;font-size:.78rem;color:${fg};margin-bottom:6px">${txt}</div>`; };
+  // Salaries are owner-only (2026-12-04): staff_salary_history is locked to the admin in the database
+  if(curRole!=='admin'){ say('#fee2e2','#dc2626', ar?'حفظ بيانات الرواتب للأدمن فقط':'Only the admin can save salary data'); return; }
+  say('#fef3c7','#92400e','⏳ Saving...');
 
   const branchStaff=(DB.staff||[]).filter(s=>{
     const wb=s.workBranch||s.branchId;
     return String(wb)===String(curBid)&&(!s.lastWorkingDay||s.lastWorkingDay>=mon+'-01');
   });
+  // Only the staff whose adjustment boxes are on screen: nobody is saved "blind" with zeros
   const seenS=new Set();
-  const staffList=branchStaff.filter(s=>{if(seenS.has(s.id))return false;seenS.add(s.id);return true;});
+  const staffList=branchStaff.filter(s=>{
+    if(seenS.has(s.id)) return false; seenS.add(s.id);
+    return !!document.getElementById('adj-bonus-'+s.id);
+  });
+  if(!staffList.length){ say('#fee2e2','#dc2626', ar?'لا يوجد موظفون للحفظ':'No staff to save'); return; }
+
+  // A month that already has a salary record (confirmed from Payroll, Monthly Entry, an import...) is NEVER
+  // changed from this screen: here bonus/deduction are in DAYS and the net is computed this screen's own way,
+  // while Payroll keeps AED in the same columns. Only new rows are created here.
+  const {data:exRows,error:exErr}=await sb.from('staff_salary_history').select('staff_id')
+    .eq('month',mon).in('staff_id',staffList.map(s=>s.id));
+  if(exErr){ console.error('adj save: lookup error',exErr); say('#fee2e2','#dc2626','❌ '+(exErr.message||exErr)); return; }
+  const hasRow=new Set((exRows||[]).map(r=>String(r.staff_id)));
 
   // Compute attendance for the month
   const yr=Number(mon.split('-')[0]), moN=Number(mon.split('-')[1])-1;
   const daysInMonth=new Date(yr,moN+1,0).getDate();
   const days=Array.from({length:daysInMonth},(_,i)=>`${mon}-${String(i+1).padStart(2,'0')}`);
 
-  let ok=0, err=0;
+  let ok=0, err=0, kept=0, firstErr='';
   for(const s of staffList){
     const bonusDays  = Number(document.getElementById('adj-bonus-'+s.id)?.value||0);
     const bonusReason= document.getElementById('adj-bonus-reason-'+s.id)?.value||'';
     const deductDays = Number(document.getElementById('adj-deduct-'+s.id)?.value||0);
-    const deductReason=document.getElementById('adj-deduct-reason-'+s.id)?.value||'';
     const loanAed    = Number(document.getElementById('adj-loan-'+s.id)?.value||0);
-    const loanReason = document.getElementById('adj-loan-reason-'+s.id)?.value||'';
     const regCount   = Number(document.getElementById('adj-reg-'+s.id)?.value||0);
+    const overrideRaw = document.getElementById('adj-present-override-'+s.id)?.value;
+    const hasOverride = overrideRaw!==''&&overrideRaw!=null&&!isNaN(Number(overrideRaw));
+    // Nothing typed for this person → nothing to save (a row here would show the month as confirmed in Payroll)
+    if(!bonusDays&&!deductDays&&!loanAed&&!regCount&&!hasOverride&&!bonusReason.trim()) continue;
+    if(hasRow.has(String(s.id))){ kept++; continue; }
     const gross      = Number(s.grossSalary||s.basicSalary||0);
     const daily      = gross>0?gross/30:0;
     const workDays   = (s.workDays||'0,1,2,3,4').split(',').map(Number);
@@ -8966,11 +8992,7 @@ async function saveAdjDataToHistory(){
       else if(st==='نص يوم'){present+=0.5;absent+=0.5;half++;}
     });
     // Apply manual override if provided
-    const overrideRaw = document.getElementById('adj-present-override-'+s.id)?.value;
-    if(overrideRaw!==''&&overrideRaw!=null&&overrideRaw!==undefined){
-      const ov=Number(overrideRaw);
-      if(!isNaN(ov)){ present=ov; absent=Math.max(0,daysInMonth-ov); }
-    }
+    if(hasOverride){ const ov=Number(overrideRaw); present=ov; absent=Math.max(0,daysInMonth-ov); }
     const absDeduct=absent*daily;
     const bonusAed=bonusDays*daily;
     const deductAed=deductDays*daily;
@@ -8978,7 +9000,7 @@ async function saveAdjDataToHistory(){
     const net=gross-absDeduct-deductAed-loanAed+bonusAed+regBonus;
 
     const payload={
-      branch_id: Number(curBid),
+      branch_id: s.branchId||curBid,   // the staff member's own (contract) branch, like the other writers
       staff_id: s.id,
       month: mon,
       amount: Math.round(net),
@@ -8991,19 +9013,32 @@ async function saveAdjDataToHistory(){
       deduct_other: deductDays,
       deduct_loan: loanAed,
     };
-    const {error}=await sb.from('staff_salary_history')
-      .upsert(payload,{onConflict:'branch_id,staff_id,month'});
-    if(error) err++;
-    else ok++;
-  }
-  if(fb){
-    if(err===0){
-      fb.innerHTML=`<div style="background:#d1fae5;border-radius:8px;padding:8px;font-size:.78rem;color:#065f46;margin-bottom:6px">✅ Saved successfully — ${ok} staff salary adjustments saved</div>`;
-    } else {
-      fb.innerHTML=`<div style="background:#fee2e2;border-radius:8px;padding:8px;font-size:.78rem;color:#dc2626;margin-bottom:6px">⚠️ ${ok} حُفظ، ${err} فشل</div>`;
+    // insert (not upsert): if a record appeared meanwhile the database refuses instead of overwriting it
+    const {error}=await sb.from('staff_salary_history').insert(payload);
+    if(error){ err++; if(!firstErr) firstErr=error.message||String(error); console.error('adj save error:',s.name,error); }
+    else{
+      ok++;
+      if(!DB.salaryHistory) DB.salaryHistory={};
+      const sid=String(s.id);
+      if(!DB.salaryHistory[sid]) DB.salaryHistory[sid]=[];
+      if(!DB.salaryHistory[sid].some(r=>r.month===mon)) DB.salaryHistory[sid].push({
+        month:mon, amount:payload.amount, basic:gross||undefined,
+        presentDays:payload.present_days, absentDays:payload.absent_days,
+        deductDays:deductDays, deductLoan:loanAed||undefined, deductOther:deductDays||undefined,
+        bonus:bonusDays||undefined, bonusReason:bonusReason||undefined,
+        annualLeaveDays:0, unpaidLeaveDays:0, leaveCompPaid:false,
+      });
     }
-    setTimeout(()=>{if(fb)fb.innerHTML='';},4000);
   }
+  const parts=[];
+  if(ok) parts.push(ar?`✅ تم حفظ ${ok}`:`✅ Saved ${ok}`);
+  if(kept) parts.push(ar?`🔒 ${kept} لهم راتب مسجل لهذا الشهر — لم يتغير`:`🔒 ${kept} already have a salary record for this month — not changed`);
+  if(err) parts.push((ar?`⚠️ ${err} فشل`:`⚠️ ${err} failed`)+(firstErr?' — '+firstErr:''));
+  if(!parts.length) parts.push(ar?'لا يوجد شيء للحفظ — لم يُكتب أي تعديل':'Nothing to save — no adjustments entered');
+  if(err) say('#fee2e2','#dc2626',parts.join('<br>'));
+  else if(ok) say('#d1fae5','#065f46',parts.join('<br>'));
+  else say('#fef3c7','#92400e',parts.join('<br>'));
+  setTimeout(()=>{if(fb)fb.innerHTML='';}, err?12000:6000);
 }
 function refreshAdjList(){
   // Re-render adj list based on selected staff filter
