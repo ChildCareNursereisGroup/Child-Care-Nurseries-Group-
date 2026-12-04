@@ -639,7 +639,7 @@ main{padding:12px;max-width:960px;margin:0 auto}
       </div>
       <div class="g3" style="gap:8px">
         <div class="fg"><label>Receipt No. <span style="font-size:.68rem;color:#6b7280">(auto)</span></label><input type="text" id="edit-rnum" readonly style="font-family:'Tajawal',sans-serif;background:#f0f4ff;color:#1e3a8a;font-weight:800;cursor:not-allowed"></div>
-        <div class="fg"><label>Date</label><input type="date" id="edit-rdate" style="font-family:'Tajawal',sans-serif"></div>
+        <div class="fg"><label>Date</label><input type="date" id="edit-rdate" style="font-family:'Tajawal',sans-serif"><div id="edit-rdate-log" style="font-size:.66rem;color:#6b7280;margin-top:3px;line-height:1.5"></div></div>
         <div class="fg"><label>Payment Method</label>
           <select id="edit-rpay" style="font-family:'Tajawal',sans-serif">
             <option value="cash">Cash 💵</option>
@@ -2434,7 +2434,7 @@ let ANTHROPIC_KEY = localStorage.getItem('anthropic_key') || '';
 // Bump this string on every future edit to index.html — checkForUpdate() compares it
 // against the live deployed file so an open tab can prompt for a refresh instead of
 // silently running stale code (open tabs on shared/manager devices never reload on their own).
-const APP_VERSION='2026-12-04-6';
+const APP_VERSION='2026-12-04-7';
 const SUPA_URL = 'https://gsosfpjknvoqltzusmsu.supabase.co';
 const SUPA_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imdzb3NmcGprbnZvcWx0enVzbXN1Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzE5MDA4MTQsImV4cCI6MjA4NzQ3NjgxNH0.d2h2mi7rxzgC4vYgPKiFdh5OCVJk_mHlQ1SVaiTVauM';
 const sb = supabase.createClient(SUPA_URL, SUPA_KEY, {auth:{persistSession:false, autoRefreshToken:true, detectSessionInUrl:false}});
@@ -2785,6 +2785,34 @@ async function testWhatsAppAPI(bid, safeId){
   if(btn){btn.textContent='🧪 اختبار الاتصال — Test Connection';btn.disabled=false;}
 }
 const today=()=>{const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');};
+// ── Receipt date rule (owner, 2026-12-04) ──────────────────────────────────────────────────
+// Only the admin chooses a receipt date. Every other login gets today's date in the UAE (UTC+4, no
+// summer time) whatever the device clock says, and cannot change the date of an existing receipt.
+// The database enforces the same (trigger on receipts) and logs every date change (receipt_date_log).
+// The fees period (From / To) is not part of this rule.
+const dubaiToday=()=>new Date(Date.now()+4*3600*1000).toISOString().slice(0,10);
+const recDateFree=()=>curRole==='admin';
+function recDateLockEl(e){
+  if(!e) return; const free=recDateFree();
+  e.readOnly=!free; e.style.background=free?'':'#f0f4ff'; e.style.cursor=free?'':'not-allowed';
+  e.title=free?'':'تاريخ الإيصال = تاريخ النهارده بتوقيت الإمارات — التغيير للأدمن فقط';
+}
+function recDateLock(){   // the new-receipt form
+  const e=el('rdate'); if(!e) return;
+  if(!recDateFree()) e.value=dubaiToday(); else if(!e.value) e.value=today();
+  recDateLockEl(e);
+}
+// Admin only: earlier date changes of this receipt, shown under the date box of the edit window
+async function recDateHistory(id){
+  const box=el('edit-rdate-log'); if(!box) return; box.innerHTML='';
+  if(curRole!=='admin') return;
+  try{
+    const {data,error}=await sb.from('receipt_date_log').select('old_date,new_date,changed_by,changed_at').eq('receipt_id',String(id)).order('changed_at',{ascending:false}).limit(10);
+    if(error||!data||!data.length||String(el('edit-rec-id')?.value)!==String(id)) return;
+    const when=x=>new Date(x).toLocaleString('en-GB',{timeZone:'Asia/Dubai',day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'});
+    box.innerHTML='🕓 سجل تغيير التاريخ:<br>'+data.map(x=>`${x.old_date||'—'} → ${x.new_date||'—'} · ${x.changed_by||'—'} · ${when(x.changed_at)}`).join('<br>');
+  }catch(e){}
+}
 const monthOf=d=>{if(!d)return'';const dt=new Date(d);return dt.getFullYear()+'-'+String(dt.getMonth()+1).padStart(2,'0');};
 const fmtDate=d=>{
   if(!d)return'-';
@@ -5586,7 +5614,7 @@ function initRecForm(){
         +visitors.map(v=>`<option value="__vis__${v.id}">${v.name}${v.phone_mom?' | '+v.phone_mom:''}</option>`).join('')
         +'</optgroup>'
       : '');
-  if(!el('rdate').value)el('rdate').value=today();
+  recDateLock();
   updateSerialByPayMethod();
 }
 function fillFromChild(){
@@ -5648,7 +5676,7 @@ function calcTotal(){
   }
 }
 async function saveReceipt(){
-  const childId=el('rch').value;const rDate=el('rdate').value;let rNum=v('rnum');
+  const childId=el('rch').value;const rDate=recDateFree()?el('rdate').value:dubaiToday();let rNum=v('rnum');
   if(!childId||!rDate||!rNum){showAlert('recalert',t('fillRequired'),true);return;}
   if(!el('rfrom').value||!el('rto').value){showAlert('recalert',lang==='ar'?'❌ من فضلك حددي فترة الرسوم (من تاريخ - إلى تاريخ)':'❌ Please set the fees period (From Date - To Date)',true);return;}
   // the monthly reports count a receipt by its period, so an impossible period must not be saved
@@ -5755,7 +5783,7 @@ function clearRec(){
   if(el('rch-guest'))el('rch-guest').value='';
   if(el('guest-name-wrap'))el('guest-name-wrap').style.display='none';
   ['rfee','rbus','rclo','rreg','rsup','rfri','rsat','rsun','rhour_in','rhour_out','rhour_fee','rover_date','rover_dur','rover_fee','rtot','rvatamt','rnotes','rfrom','rto'].forEach(i=>{if(el(i))el(i).value='';});
-  el('rdate').value=today();
+  el('rdate').value=''; recDateLock();
   if(el('rvat'))el('rvat').value='exempt';
   if(el('rpaymethod'))el('rpaymethod').value='cash';
   updateSerialByPayMethod();
@@ -20524,7 +20552,7 @@ async function applyScannedReceipt(){
     }
     const set=(id,v)=>{ const e=el(id); if(e&&v) e.value=v; };
     set('rrnum', document.getElementById('sc_receiptNum')?.value);
-    set('rdate', document.getElementById('sc_date')?.value);
+    if(recDateFree()) set('rdate', document.getElementById('sc_date')?.value);   // a scanned date is the admin's to use
     set('rfrom', document.getElementById('sc_fromDate')?.value);
     set('rto',   document.getElementById('sc_toDate')?.value);
     set('rfee',  document.getElementById('sc_fee')?.value);
@@ -22092,7 +22120,7 @@ function showCashierConfirm(d){
         </div>
         <div style="background:#f9fafb;border-radius:10px;padding:9px">
           <div style="font-size:.72rem;color:#6b7280;margin-bottom:3px">📅 Date</div>
-          <input type="date" id="csh_date" value="${d.date||new Date().toISOString().split('T')[0]}" style="width:100%;border:1.5px solid #e5e7eb;border-radius:7px;padding:6px;font-size:.85rem;box-sizing:border-box">
+          <input type="date" id="csh_date" value="${recDateFree()?(d.date||today()):dubaiToday()}" ${recDateFree()?'':'readonly title="تاريخ النهارده بتوقيت الإمارات"'} style="width:100%;border:1.5px solid #e5e7eb;border-radius:7px;padding:6px;font-size:.85rem;box-sizing:border-box">
         </div>
       </div>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
@@ -22153,7 +22181,7 @@ async function confirmCashierReceipt(){
     child_name: child?.name||'',
     class_name: child?.className||'',
     receipt_num:document.getElementById('csh_rnum')?.value||'',
-    date:       document.getElementById('csh_date')?.value||new Date().toISOString().split('T')[0],
+    date:       recDateFree() ? (document.getElementById('csh_date')?.value||today()) : dubaiToday(),
     from_date:  document.getElementById('csh_from')?.value||null,
     to_date:    document.getElementById('csh_to')?.value||null,
     fee, reg, bus, clothes, tools,
@@ -24114,6 +24142,7 @@ function openEditRec(id){
   el('edit-rec-id').value   = id;
   el('edit-rnum').value     = r.receiptNum||'';
   el('edit-rdate').value    = r.date||'';
+  recDateLockEl(el('edit-rdate')); recDateHistory(id);
   el('edit-rpay').value     = r.payMethod||'cash';
   el('edit-rfee').value     = r.fee||0;
   el('edit-rreg').value     = r.reg||0;
@@ -24170,7 +24199,8 @@ async function saveEditRec(){
   const tot = Math.round((fee+reg+bus+clo+sup+fri+sat+sun+hourF+vat)*100)/100;
   const vatType = (clo||sup) ? '5' : 'exempt';
 
-  { const _pp=mpPeriodProblem(el('edit-rdate').value,el('edit-rfrom')?.value||'',el('edit-rto')?.value||'');
+  const _newDate = recDateFree() ? el('edit-rdate').value : (r.date||'');   // only the admin changes a receipt date
+  { const _pp=mpPeriodProblem(_newDate,el('edit-rfrom')?.value||'',el('edit-rto')?.value||'');
     if(_pp){ if(_pp[0]==='!'){ el('edit-rec-alert').innerHTML='<span style="color:red">'+_pp.slice(1)+'</span>'; return; } if(!confirm(_pp)) return; } }
 
   // Build old values string for audit log
@@ -24181,7 +24211,7 @@ async function saveEditRec(){
   // Build update payload
   const updatePayload = {
     receipt_num: el('edit-rnum').value.trim(),
-    date:        el('edit-rdate').value,
+    ...(recDateFree() ? {date:_newDate} : {}),
     from_date:   el('edit-rfrom')?.value||null,
     to_date:     el('edit-rto')?.value||null,
     pay_method:  el('edit-rpay').value,
@@ -24224,7 +24254,8 @@ async function saveEditRec(){
 
   // Log edit for admin report
   const nameNote = childRenamed ? ` | 👤 Renamed: ${r.childName}→${el('edit-rchild-name')?.value?.trim()}` : '';
-  logActivity('edit', '✏️ '+r.childName+' | #'+r.receiptNum+' | '+oldVals+' → '+newVals+nameNote);
+  const dateNote = (recDateFree()&&_newDate!==(r.date||'')) ? ` | 📅 Date: ${r.date||'—'}→${_newDate}` : '';
+  logActivity('edit', '✏️ '+r.childName+' | #'+r.receiptNum+' | '+oldVals+' → '+newVals+nameNote+dateNote);
 
   el('edit-rec-modal').classList.remove('on');
   await loadFromSupa(curBid);
@@ -25163,7 +25194,7 @@ function makeReceiptForVisitor(id){
       }
       fillFromChild();
       // Set date to today
-      if(el('rdate')) el('rdate').value=today();
+      if(el('rdate')){ el('rdate').value=today(); recDateLock(); }
     }
     // Scroll to receipts form
     const form=el('rch');
