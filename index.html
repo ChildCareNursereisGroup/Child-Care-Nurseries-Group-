@@ -2434,7 +2434,7 @@ let ANTHROPIC_KEY = localStorage.getItem('anthropic_key') || '';
 // Bump this string on every future edit to index.html — checkForUpdate() compares it
 // against the live deployed file so an open tab can prompt for a refresh instead of
 // silently running stale code (open tabs on shared/manager devices never reload on their own).
-const APP_VERSION='2026-12-04-7';
+const APP_VERSION='2026-12-04-8';
 const SUPA_URL = 'https://gsosfpjknvoqltzusmsu.supabase.co';
 const SUPA_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imdzb3NmcGprbnZvcWx0enVzbXN1Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzE5MDA4MTQsImV4cCI6MjA4NzQ3NjgxNH0.d2h2mi7rxzgC4vYgPKiFdh5OCVJk_mHlQ1SVaiTVauM';
 const sb = supabase.createClient(SUPA_URL, SUPA_KEY, {auth:{persistSession:false, autoRefreshToken:true, detectSessionInUrl:false}});
@@ -3983,21 +3983,23 @@ function csBranchStaff(){
     const k=String(s.id); if(!s.id||seen.has(k)) return false; seen.add(k); return true;
   }).sort((a,b)=>String(a.name||'').localeCompare(String(b.name||'')));
 }
-// The classes to show for a change that starts in month "from": today's classes, the classes written
-// on the receipts of the months it covers (a class may have been renamed or closed since), and
-// whatever is already saved. old = no child is in that class today.
-function csClasses(extra,from){
-  const idx=mpIndex(), cur=_mpCurMon();
-  const later=(CS.rows[curBid]?CS.rows[curBid].periods:[]).map(p=>p.from).filter(f=>f>from).sort()[0];
-  let to=later?later:'9999-12'; if(later){ const y=+later.slice(0,4), mo=+later.slice(5,7)-1; to=mo<1?(y-1)+'-12':y+'-'+String(mo).padStart(2,'0'); }
-  const seen=mpClassesSeen(idx,from||cur,to,'all');
-  const m=new Map();
-  seen.forEach((n,k)=>m.set(k,{name:k,n,old:n===0}));
-  (extra||[]).forEach(k=>{ if(k&&!m.has(k)) m.set(k,{name:k,n:0,old:true}); });
-  let list=[...m.values()].filter(o=>o.n>0||o.old);
-  list.forEach(o=>{ o.villa=idx.villaOfClass(o.name); });
+// The classes shown on the Class Teachers screen: only classes that have children attending in the
+// branch right now (not left, not on a pause today). A class with no child today — closed, renamed,
+// or only an old name on past receipts — is not listed; a new class shows up by itself as soon as a
+// child is put in it. This is display only: csSave copies the saved classes it does not show, so the
+// teachers written on old classes stay in the data and the bonus of earlier months does not change.
+function csKidHere(c,t){
+  if(c.leaveDate) return false;
+  const ok=d=>/^20[2-9]\d-\d\d-\d\d/.test(String(d||''));
+  const hit=(s,r)=>ok(s)&&s<=t&&(!r||r>t);
+  return !(hit(c.suspendDate,c.resumeDate)||(DB.childPauses||[]).some(p=>String(p.childId)===String(c.id)&&hit(p.suspendDate,p.resumeDate)));
+}
+function csClasses(){
+  const idx=mpIndex(), t=today(), m=new Map();
+  (DB.children||[]).forEach(c=>{ const k=String(c.className||'').trim(); if(!k||!csKidHere(c,t)) return; m.set(k,(m.get(k)||0)+1); });
+  let list=[...m].map(([name,n])=>({name,n,villa:idx.villaOfClass(name)}));
   if(villaActive()) list=list.filter(o=>!o.villa||o.villa===curVilla);
-  return list.sort((a,b)=>(a.villa||'').localeCompare(b.villa||'')||(a.old-b.old)||a.name.localeCompare(b.name,'en'));
+  return list.sort((a,b)=>(a.villa||'').localeCompare(b.villa||'')||a.name.localeCompare(b.name,'en'));
 }
 function csMgrKeys(){ return villasOn()?(villaActive()?[curVilla]:['1','2']):['all']; }
 async function csOpenDialog(){
@@ -4036,14 +4038,16 @@ function csRenderDialog(){
     return `<select class="cs-sel" data-k="${_mpEsc(key)}" style="font-family:'Tajawal',sans-serif;font-size:.82rem;padding:5px 7px;border:1.5px solid #cbd5e1;border-radius:8px;background:#fff;max-width:100%;min-width:170px"><option value="">—</option>${list.map(s=>`<option value="${_mpEsc(s.id)}" ${String(s.id)===String(val)?'selected':''}>${_mpEsc(s.name)}${s.position?' — '+_mpEsc(s.position):''}</option>`).join('')}</select>`;
   };
   const mgrRows=csMgrKeys().map(k=>`<tr style="background:#f0fdfa"><td style="${td}font-weight:900;color:#0f766e" colspan="2">👩‍💼 ${k==='all'?(ar?'مديرة الفرع':'Branch manager'):_mpEsc((ar?'مديرة ':'Manager — ')+(ar?VILLAS[k].ar:VILLAS[k].en)+' · '+VILLAS[k].short)}</td><td style="${td}" colspan="2">${sel('m|'+k,p.mgr?p.mgr[k]:'')}</td></tr>`).join('');
-  const classes=csClasses(Object.keys(p.cls||{}),from);
+  const classes=csClasses();
+  const hidden=Object.keys(p.cls||{}).filter(k=>!classes.some(o=>o.name===k)).length;   // saved on classes with no child today: kept, not shown
   const clsRows=classes.map(o=>{ const x=(p.cls||{})[o.name]||{}; const V=o.villa?VILLAS[o.villa]:null;
-    return `<tr><td style="${td}font-weight:900">🎓 ${_mpEsc(o.name)}${V?` <span style="font-size:.66rem;font-weight:700;color:${V.c}">${_mpEsc(V.short)}</span>`:''}${o.old?` <span style="font-size:.64rem;font-weight:700;color:#b45309;background:#fef3c7;border-radius:6px;padding:1px 6px">${ar?'اسم قديم في إيصالات الشهور دي':'old name on these months\' receipts'}</span>`:''}</td><td style="${td}text-align:center;color:#64748b">${o.old?'—':o.n}</td><td style="${td}">${sel('t|'+o.name,x.t)}</td><td style="${td}">${sel('a|'+o.name,x.a)}</td></tr>`; }).join('');
+    return `<tr><td style="${td}font-weight:900">🎓 ${_mpEsc(o.name)}${V?` <span style="font-size:.66rem;font-weight:700;color:${V.c}">${_mpEsc(V.short)}</span>`:''}</td><td style="${td}text-align:center;color:#64748b">${o.n}</td><td style="${td}">${sel('t|'+o.name,x.t)}</td><td style="${td}">${sel('a|'+o.name,x.a)}</td></tr>`; }).join('');
   const others=(CS.rows[curBid]?CS.rows[curBid].periods:[]).map(x=>x.from);
   box.innerHTML=(admin&&others.length?`<div style="font-size:.74rem;color:#475569;margin-bottom:8px">📅 ${ar?'تعديلات محفوظة ساريّة من':'Saved changes start from'}: <b dir="ltr">${others.map(_mpEsc).join(' · ')}</b>${p.from&&p.from!==from&&others.includes(p.from)?` — ${ar?'المعروض دلوقتي هو اللي ساري من':'showing the one from'} <b dir="ltr">${_mpEsc(p.from)}</b>`:''}</div>`:'')
     +`<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:.82rem">
       <thead><tr style="background:#f8fafc"><th style="${td}text-align:right">${ar?'الفصل':'Class'}</th><th style="${td}text-align:center">${ar?'الأطفال':'Children'}</th><th style="${td}text-align:right">👩‍🏫 ${ar?'المدرّسة':'Teacher'}</th><th style="${td}text-align:right">🤝 ${ar?'المساعدة':'Assistant'}</th></tr></thead>
-      <tbody>${mgrRows}${clsRows||`<tr><td colspan="4" style="${td}color:#9ca3af;text-align:center">${ar?'لا توجد فصول':'No classes'}</td></tr>`}</tbody></table></div>`;
+      <tbody>${mgrRows}${clsRows||`<tr><td colspan="4" style="${td}color:#9ca3af;text-align:center">${ar?'لا توجد فصول':'No classes'}</td></tr>`}</tbody></table></div>`
+    +`<div style="font-size:.72rem;color:#64748b;margin-top:8px;line-height:1.6">${ar?'بيظهر هنا الفصول اللي فيها أطفال حاضرين دلوقتي بس.':'Only classes with children attending now are listed.'}${admin&&hidden?(ar?` المدرّسات المسجلين على ${hidden} فصل قديم في الشهور اللي فاتت محفوظين زي ما هم ومكافآتهم ما اتغيرتش.`:` Teachers saved on ${hidden} old class(es) for earlier months are kept; their past bonus is unchanged.`):''}</div>`;
 }
 async function csSave(){
   if(curRole!=='admin') return;
